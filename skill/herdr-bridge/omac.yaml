@@ -1,0 +1,28 @@
+name: herdr-bridge
+type: skill
+version: 0.1.0
+description: Reports this agent's session to herdr so a restored pane resumes it inside the omac sandbox.
+author: omac-herdr
+
+sidecar:
+  command: ["python3", "scripts/sidecar.py"]
+  mount: herdr-bridge
+  health:
+    path: /status
+  # Host values set by herdr (pane + socket) and by the omac-herdr launcher. They reach
+  # only this host-side sidecar; the sandbox never sees the herdr socket (SPEC S1).
+  env_passthrough:
+    - HERDR_SOCKET_PATH
+    - HERDR_PANE_ID
+    - OMAC_HERDR_HARNESS
+    - OMAC_HERDR_LAUNCHER
+  limits:
+    max_body_bytes: 8192
+  # Both routes only describe the agent's own pane, so they run without asking.
+  # Anything else asks (unlisted routes default to "required").
+  approvals:
+    endpoints:
+      - match: "GET /status"
+        approval: none
+      - match: "POST /session"
+        approval: none

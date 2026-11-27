@@ -144,20 +144,31 @@ agent's own pane):
 | Route | Body | Validation | herdr call |
 |---|---|---|---|
 | `GET /status` | – | – | health |
-| `POST /session` | `{"session_id": str, "harness"?: str}` | harness = `OMAC_HERDR_HARNESS` if set, otherwise the body value ∈ allowed set; id: claude `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, opencode `^ses_[A-Za-z0-9]{1,64}$` | `pane.report_agent_session {pane_id: $HERDR_PANE_ID, source: "custom:omac-herdr", agent: <label>, agent_session_id, resume_argv}` |
+| `POST /session` → `202` | `{"session_id": str, "harness"?: str}` (Claude's hook JSON is accepted as is) | harness = `OMAC_HERDR_HARNESS` if set, otherwise the body value ∈ allowed set; id: claude `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, opencode `^ses_[A-Za-z0-9]{1,64}$` | `pane.report_agent_session {pane_id: $HERDR_PANE_ID, source: "custom:omac-herdr", agent: <label>, agent_session_id, resume_argv}` |
 | `POST /state` | `{"state": "working"\|"idle"}` | enum only (`blocked` is reserved for the relay) | `pane.report_agent` (see §10 Q4 on authority) |
 
 `resume_argv` = `["python3", "<plugin>/plugin/launch.py", "resume", "--harness", H,
-"--session", ID, "--workdir", W]`. It is built by the sidecar from host values only. If any element
+"--session", ID, "--workdir", W]`. It is built by the sidecar from host values only: the launcher
+path comes from `OMAC_HERDR_LAUNCHER` (set by the launcher), and W comes from `OMAC_WORKDIR`.
+
+herdr accepts a `resume_argv` only once it has detected the agent in the pane (otherwise it
+answers `resume_not_accepted`). The SessionStart hook fires earlier than that, so the sidecar
+answers `202` at once and retries in the background for up to 30 s. It never takes lifecycle
+authority (`pane.report_agent`), because that would switch off herdr's screen detection. If any element
 contains an apostrophe or a control character (herdr's rules), the sidecar does not report a
 resume command and the pane restores as a plain shell (fail safe).
 
 Hooks:
-- **Claude**: `hooks/claude-settings.json` adds a `SessionStart` hook running
-  `hooks/report-session.sh`. The script reads the hook JSON from stdin and `curl`s
-  `$OMAC_HERDR_BRIDGE_BASE/session` with `X-Omac-Facade-Token`. It is a silent no-op when the vars
-  are missing. Optional `UserPromptSubmit`/`Stop` hooks → `/state`.
-- **OpenCode**: `hooks/opencode-herdr-bridge.js` does the same on session events (§10 Q3).
+- **Claude**: the launcher passes the hook **inline**: `--settings '{"hooks":{"SessionStart":[…]}}'`
+  (only when the skill is installed). Nothing is written to the agent-writable `~/.claude`, and the
+  hook definition always comes from the host. The hook pipes Claude's hook JSON to
+  `$OMAC_HERDR_BRIDGE_BASE/session` with `curl` and always exits 0.
+- **OpenCode**: OpenCode has no flag for extra config, and omac strips `OPENCODE_CONFIG*` in the
+  sandbox, so `hooks/opencode-herdr-bridge.js` is installed into `~/.config/opencode/plugins/` by the
+  `install-skill` action (omac installs its own OpenCode plugin there too). It reports root sessions
+  (no `parentID`) on `session.created`/`session.updated`/`chat.message`. That folder is
+  agent-writable, so the hook is untrusted (S7). Tested by unit tests only: the e2e container has no
+  OpenCode.
 - herdr's own official integrations, if the user installed them, no-op inside the sandbox (env
   stripped, verified). We don't uninstall them, but `doctor` mentions them.
 
@@ -275,8 +286,8 @@ notes/                   findings, upstream issue drafts
 |---|---|---|
 | Q1 | Relay mode on macOS (parsing AppleScript `choose from list`) for macOS-over-SSH? | Deferred. Nobody SSHes into Macs in our use case. |
 | Q2 | Is a placeholder `DISPLAY` for omac safe on Linux (needed for skill-route approvals)? Does it leak into the sandbox (allowlist) or confuse other tools? | Test in phase 1. Alternative: an upstream omac issue for a non-GUI chooser. |
-| Q3 | How to load the OpenCode hook plugin without writing to the user's global `~/.config/opencode/plugins` (`OPENCODE_CONFIG`? omac env allowlist?) | Investigate in phase 2. |
-| Q4 | Reporting `working`/`idle` takes lifecycle authority from screen detection, which is better for Claude's blocked detection. Report only the session, or state too? | Start with session only. Evaluate state later. |
+| Q3 | ~~How to load the OpenCode hook~~ | Resolved: installed into `~/.config/opencode/plugins/` by `install-skill` (no supported alternative; see §4.3). |
+| Q4 | Reporting `working`/`idle` takes lifecycle authority from screen detection. Report only the session, or state too? | Decided: session only. No `/state` route. |
 | Q5 | Is `HERDR_PANE_ID` stable when a pane is moved between tabs/workspaces? | Test in phase 2. |
 | Q6 | Where do the "who spawned whom" table and the child limits live, and how are they shown to the user? | Phase 3 design. |
 

@@ -1,0 +1,214 @@
+"""herdr-bridge sidecar (SPEC §4.3). Runs on the host, one per `omac start`.
+
+Self-contained on purpose: omac runs this from its registered snapshot of the
+skill, so it cannot import the plugin package. Keep the validation rules in
+sync with plugin/omac_herdr/core.py (tests/test_sidecar.py checks both).
+
+Security (SPEC S4): requests come from the sandbox and are untrusted. We accept
+only a session id, validate it, and build every herdr parameter ourselves:
+the pane id, source, agent label, harness and resume command come from the
+host environment, never from the request.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import socket
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import List, Optional
+
+SOURCE = "custom:omac-herdr"
+HARNESSES = {
+    "claude-code": ("claude", r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
+    "opencode": ("opencode", r"ses_[A-Za-z0-9]{1,64}"),
+}
+MAX_BODY = 8192
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def log(message: str) -> None:
+    print(f"[herdr-bridge] {message}", file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------- validation
+def valid_session_id(harness: str, session_id: object) -> bool:
+    return (harness in HARNESSES and isinstance(session_id, str)
+            and re.fullmatch(HARNESSES[harness][1], session_id) is not None)
+
+
+def resume_argv_ok(argv: List[str]) -> bool:
+    return (0 < len(argv) <= 64 and "/" not in argv[0]
+            and not any("'" in a or _CONTROL.search(a) for a in argv)
+            and sum(len(a.encode()) for a in argv) <= 8192)
+
+
+def launcher(env) -> Optional[str]:
+    """The omac-herdr launcher path, as set by the launcher itself on the host."""
+    path = env.get("OMAC_HERDR_LAUNCHER", "")
+    if (os.path.isabs(path) and path.endswith(os.path.join("plugin", "launch.py"))
+            and os.path.isfile(path)):
+        return path
+    return None
+
+
+def resume_argv(env, harness: str, session_id: str) -> Optional[List[str]]:
+    path, workdir = launcher(env), env.get("OMAC_WORKDIR", "")
+    if not path or not os.path.isabs(workdir) or not valid_session_id(harness, session_id):
+        return None
+    argv = ["python3", path, "resume", "--harness", harness, "--session", session_id, "--workdir", workdir]
+    return argv if resume_argv_ok(argv) else None
+
+
+def harness_for(env, body: dict) -> Optional[str]:
+    """Trusted host value first. Only when omac was started without the launcher
+    do we accept the harness from the request, and then only a known name."""
+    trusted = env.get("OMAC_HERDR_HARNESS")
+    if trusted:
+        return trusted if trusted in HARNESSES else None
+    claimed = body.get("harness")
+    return claimed if claimed in HARNESSES else None
+
+
+def session_report(env, body: dict) -> "tuple[int, dict, Optional[dict]]":
+    """Return (status, response, herdr params or None). Pure, for testing."""
+    if not env.get("HERDR_SOCKET_PATH") or not env.get("HERDR_PANE_ID"):
+        return 204, {}, None
+    harness = harness_for(env, body)
+    if harness is None:
+        return 400, {"error": "unknown harness"}, None
+    session_id = body.get("session_id")
+    if not valid_session_id(harness, session_id):
+        return 400, {"error": f"invalid {harness} session id"}, None
+    params = {"pane_id": env["HERDR_PANE_ID"], "source": SOURCE, "agent": HARNESSES[harness][0],
+              "agent_session_id": session_id}
+    argv = resume_argv(env, harness, session_id)
+    if argv:
+        params["resume_argv"] = argv
+    return 200, {"reported": True, "resume": bool(argv)}, params
+
+
+# ---------------------------------------------------------------- herdr
+def herdr_call(socket_path: str, method: str, params: dict) -> dict:
+    request = {"id": f"herdr-bridge-{os.getpid()}", "method": method, "params": params}
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(3)
+        sock.connect(socket_path)
+        sock.sendall((json.dumps(request) + "\n").encode())
+        buf = b""
+        while not buf.endswith(b"\n"):
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+    response = json.loads(buf.decode() or "{}")
+    if "error" in response:
+        raise RuntimeError(response["error"])
+    return response.get("result") or {}
+
+
+RETRYABLE = {"resume_not_accepted", "agent_not_detected", "pane_not_found"}
+
+
+def report_with_retry(call, params: dict, attempts: int = 30, delay: float = 1.0, sleep=None) -> bool:
+    """herdr accepts a resume_argv only once it has detected the agent in the pane,
+    and Claude's SessionStart hook fires before that. Retry instead of taking the
+    pane's lifecycle authority (which would switch off herdr's own detection)."""
+    import time
+    sleep = sleep or time.sleep
+    for attempt in range(attempts):
+        try:
+            call("pane.report_agent_session", params)
+            return True
+        except RuntimeError as exc:
+            code = exc.args[0].get("code") if exc.args and isinstance(exc.args[0], dict) else ""
+            if code not in RETRYABLE or attempt == attempts - 1:
+                log(f"herdr report failed: {exc}")
+                return False
+        except (OSError, ValueError) as exc:
+            log(f"herdr report failed: {exc}")
+            return False
+        sleep(delay)
+    return False
+
+
+# ---------------------------------------------------------------- http
+class Handler(BaseHTTPRequestHandler):
+    server_version = "herdr-bridge"
+    last_reported: Optional[str] = None
+    lock = threading.Lock()
+
+    def log_message(self, fmt, *args):  # keep omac's sidecar log readable
+        log(fmt % args)
+
+    def reply(self, status: int, body: dict) -> None:
+        data = b"" if status == 204 else json.dumps(body).encode()
+        self.send_response(status)
+        if data:
+            self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path != "/status":
+            return self.reply(404, {"error": "not found"})
+        self.reply(200, {"ok": True, "herdr": bool(os.environ.get("HERDR_SOCKET_PATH"))})
+
+    def do_POST(self):
+        if self.path != "/session":
+            return self.reply(404, {"error": "not found"})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self.reply(400, {"error": "bad length"})
+        if not 0 < length <= MAX_BODY:
+            return self.reply(400, {"error": "body required (max 8 KiB)"})
+        try:
+            body = json.loads(self.rfile.read(length))
+        except ValueError:
+            return self.reply(400, {"error": "invalid JSON"})
+        if not isinstance(body, dict):
+            return self.reply(400, {"error": "expected a JSON object"})
+        status, response, params = session_report(os.environ, body)
+        if params is not None:
+            with Handler.lock:
+                fresh = Handler.last_reported != params["agent_session_id"]
+                Handler.last_reported = params["agent_session_id"]
+            if fresh:
+                threading.Thread(target=self.report, args=(params,), daemon=True).start()
+            status, response = 202, {**response, "reported": "pending"}
+        self.reply(status, response)
+
+    @staticmethod
+    def report(params: dict) -> None:
+        call = lambda method, p: herdr_call(os.environ["HERDR_SOCKET_PATH"], method, p)  # noqa: E731
+        if report_with_retry(call, params):
+            log(f"reported session for pane {params['pane_id']} (resume={'resume_argv' in params})")
+        else:
+            with Handler.lock:
+                if Handler.last_reported == params["agent_session_id"]:
+                    Handler.last_reported = None        # let the next hook try again
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def server_bind(self):
+        # Skip HTTPServer's reverse-DNS lookup (stalls ~35 s on macOS).
+        socket.socket.bind(self.socket, self.server_address)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+def main() -> int:
+    port = int(os.environ["SIDECAR_PORT"])
+    server = Server(("127.0.0.1", port), Handler)
+    log(f"listening on 127.0.0.1:{port} (herdr pane: {os.environ.get('HERDR_PANE_ID') or 'none'})")
+    server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

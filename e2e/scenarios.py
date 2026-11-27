@@ -83,7 +83,8 @@ class Client:
     def __init__(self):
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
-            os.execvp("herdr", ["herdr", "--remote", TARGET])
+            env = dict(os.environ, PATH=os.path.join(E2E, "sshwrap") + os.pathsep + os.environ["PATH"])
+            os.execvpe("herdr", ["herdr", "--remote", TARGET], env)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 160, 0, 0))
         self.buf = b""
 
@@ -134,15 +135,22 @@ def check(name: str, ok: bool, detail: str = "") -> bool:
     return bool(ok)
 
 
-def new_pane(url: str) -> str:
-    """New tab in its own workdir whose fake claude requests `url` (read from ./.fake-url)."""
-    workdir = "/home/dev/work/" + re.sub(r"[^a-z0-9]+", "-", url.split("//")[-1])
-    remote(f"mkdir -p {workdir} && echo {shlex.quote(url)} > {workdir}/.fake-url", check=True)
+def new_pane(url: str | None, name: str = "") -> str:
+    """New tab in its own workdir whose fake claude requests `url` (read from ./.fake-url).
+    With url=None the fake makes no request (no decision popup)."""
+    workdir = "/home/dev/work/" + (name or re.sub(r"[^a-z0-9]+", "-", (url or "quiet").split("//")[-1]))
+    remote(f"mkdir -p {workdir}" + (f" && echo {shlex.quote(url)} > {workdir}/.fake-url" if url else ""), check=True)
     before = set(pane_states())
     api("tab.create", {"cwd": workdir, "focus": False})   # focus would steal popup input
     pane = wait_for(lambda: next(iter(set(pane_states()) - before), None), 10)
     remote(f"herdr pane run {pane} {shlex.quote('clear; ' + LAUNCH)}")
     return pane
+
+
+def focus_repo() -> None:
+    """Plugin actions open agents in the focused pane's cwd: focus a pane in the repo
+    (whose .fake-url triggers a decision). Only call while no popup is open."""
+    api("workspace.create", {"cwd": "/home/dev/work/repo", "label": "repo", "focus": True})
 
 
 def popup_open() -> bool:
@@ -152,6 +160,7 @@ def popup_open() -> bool:
 # ------------------------------------------------------------------ scenarios
 def s_action_allow(client: Client):
     """Plugin action opens a tab, omac starts claude-code, decision answered in the popup."""
+    focus_repo()
     before = set(pane_states())
     print("    invoke:", api("plugin.action.invoke", {"plugin_id": "omac-herdr", "action_id": "start-claude"}))
     pane = wait_for(lambda: next(iter(set(pane_states()) - before), None), 15)
@@ -222,6 +231,7 @@ def s_queue(client: Client):
 
 def s_action_while_popup(client: Client):
     """Our start action must not steal keyboard input from an open decision popup."""
+    focus_repo()
     pane = new_pane("https://example.org")
     check("popup shown", client.wait_text(PROMPT_MARKER, 40), pane_text(pane)[-300:])
     before = set(pane_states())
@@ -237,8 +247,69 @@ def s_action_while_popup(client: Client):
         client.type("6\r")
 
 
-SCENARIO_LIMIT = {"timeout": 180, "queue": 150, "late_attach": 150}
-SCENARIOS = {"action_while_popup": s_action_while_popup, "action_allow": s_action_allow, "deny": s_deny, "late_attach": s_late_attach,
+def pane_by_cwd(cwd: str) -> str | None:
+    for p in api("pane.list").get("panes", []):
+        if p.get("cwd") == cwd or p.get("foreground_cwd") == cwd:
+            return p["pane_id"]
+    return None
+
+
+def s_resume(client: Client):
+    """Session reported through herdr-bridge; after a herdr restart the pane resumes inside omac."""
+    api("plugin.action.invoke", {"plugin_id": "omac-herdr", "action_id": "install-skill"})
+    listed = wait_for(lambda: "herdr-bridge" in remote("omac list 2>/dev/null"), 30)
+    check("install-skill action registered herdr-bridge", listed, remote("omac list 2>&1"))
+    pane = new_pane(None, name="resume-me")
+    started = wait_for(lambda: re.search(r"started session ([0-9a-f-]{36})", pane_text(pane)), 30)
+    check("fake claude started with --settings hook", started, pane_text(pane)[-300:])
+    if not started:
+        return
+    sid = started.group(1)
+    check("SessionStart hook ran OK", "SessionStart hook exit 0" in pane_text(pane), pane_text(pane)[-300:])
+    remote("herdr server stop >/dev/null 2>&1")          # persists session.json, ends all panes
+    saved = json.loads(remote("cat ~/.config/herdr/session.json") or "{}")
+    resumes = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if "agent_resume" in node:
+                resumes.append(node["agent_resume"])
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+    walk(saved)
+    ours = [r for r in resumes if sid in r.get("argv", [])]
+    check("resume command persisted via launcher",
+          ours and ours[0]["argv"][:3] == ["python3", "/opt/omac-herdr/plugin/launch.py", "resume"]
+          and ours[0]["argv"][3:7] == ["--harness", "claude-code", "--session", sid]
+          and ours[0]["source"] == "custom:omac-herdr", str(resumes))
+    check("no bare harness resume persisted",
+          not any(r.get("argv", [""])[0] in ("claude", "opencode", "omac") for r in resumes), str(resumes))
+    client.close()
+    again = Client()
+    try:
+        again.pump(8)
+
+        def resumed_pane():
+            for p in api("pane.list").get("panes", []):
+                if f"resumed session {sid}" in pane_text(p["pane_id"]):
+                    return p["pane_id"]
+            return None
+        restored = wait_for(resumed_pane, 40, 2)
+        check("restored pane resumed the same session", restored)
+        procs = remote("pgrep -fa 'omac continue' || true")
+        check("resume runs inside omac (omac continue claude-code -s <id>)",
+              f"omac continue claude-code -s {sid}" in procs, procs)
+        check("resumed agent re-reported its session",
+              restored and "SessionStart hook exit 0" in pane_text(restored))
+    finally:
+        again.close()
+
+
+SCENARIO_LIMIT = {"resume": 150, "timeout": 180, "queue": 150, "late_attach": 150}
+SCENARIOS = {"resume": s_resume, "action_while_popup": s_action_while_popup, "action_allow": s_action_allow, "deny": s_deny, "late_attach": s_late_attach,
              "queue": s_queue, "timeout": s_timeout}
 
 
@@ -267,7 +338,7 @@ def main(names: list[str]) -> int:
                              "ls ~/.local/state/herdr/plugins/omac-herdr/requests/"))
             finally:
                 signal.alarm(0)
-            if name == "late_attach":
+            if name in ("late_attach", "resume"):
                 client = Client()
                 client.pump(5)
     finally:

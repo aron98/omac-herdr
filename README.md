@@ -5,8 +5,8 @@ A [herdr](https://herdr.dev) plugin that runs coding agents sandboxed by
 stays intact: herdr sees and manages each agent, and you answer every sandbox decision
 inside herdr, also when you're attached over SSH.
 
-> **Status: phase 1 of 4.** Starting agents and answering sandbox decisions in herdr work.
-> Restore/resume and the agent → herdr channel (phase 2) are in progress.
+> **Status: phase 2 of 4.** Starting agents, answering sandbox decisions in herdr, and sandboxed
+> restore/resume work. A `doctor` action and agent orchestration (phase 3) are next.
 > See [SPEC.md](SPEC.md) for the design and [notes/findings.md](notes/findings.md) for the research behind it.
 
 ## Why
@@ -47,8 +47,13 @@ herdr plugin link "$PWD/omac-herdr"
   shows **blocked** and a popup appears on your client. Pick a number. Enter selects omac's default (Deny),
   and `q` cancels. Unanswered decisions are denied when omac's timeout expires. Several decisions queue up,
   one popup at a time.
-- **Planned (phase 2):** sandboxed restore/resume of the same harness and session, an `install skill`
-  action for the herdr-bridge omac skill, and a `doctor` action.
+- **Enable restore:** run the `omac: install/update the herdr-bridge skill` action once. It installs the
+  herdr-bridge omac skill (plus an OpenCode plugin if OpenCode is present) and runs
+  `omac register herdr-bridge --global` in a new tab, so you see what omac registers. Run it again after
+  updating the plugin.
+- **Restore:** after a herdr restart, each agent pane resumes its session with
+  `omac continue <harness> -s <id>`, the same harness inside the sandbox. A pane whose session was
+  never reported comes back as a plain shell, never as an unsandboxed agent.
 
 ### Configuration
 
@@ -74,7 +79,7 @@ Optional, in `config.json` inside the plugin's config dir (`herdr plugin config-
 herdr-plugin.toml   plugin manifest
 plugin/             launcher, popup, herdr socket client
 relay/              zenity / osascript stand-ins used by omac's supervisor
-skill/herdr-bridge/ omac skill: sidecar + Claude/OpenCode hooks (phase 2)
+skill/herdr-bridge/ omac skill: sidecar + OpenCode hook (Claude's hook is passed inline)
 tests/              unit tests (python3 -m unittest)
 e2e/                Linux container with sshd, herdr, omac for over-SSH tests
 notes/              research findings behind the design

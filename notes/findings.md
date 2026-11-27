@@ -56,6 +56,13 @@ V = verified by running it, C = read in code/docs, I = inference.
 - C: workdir identity = resolved absolute path. Registration, cache and "always" approvals are per path, so a fresh worktree starts clean.
 - V: `omac start` refuses on a changed global skill (`files changed since register`).
 
+## Phase 2 (herdr-bridge)
+- V: herdr rejects `resume_argv` with `resume_not_accepted` ("requires the reporter to hold the pane") until it has detected the agent in the pane. Claude's SessionStart hook fires before that, so the sidecar retries in the background.
+- V (Linux e2e): skill installed and registered globally by the `install-skill` action → SessionStart hook (inline `--settings`) → sidecar → `report_agent_session` with the launcher resume command. After `herdr server stop` + reattach, herdr typed `python3 …/launch.py resume --harness claude-code --session <id> --workdir …` into the restored shell, which ran `omac continue claude-code -s <id>` and resumed the same session.
+- V: sidecar logs live in `~/.local/state/omac/run/omac-*/logs/<skill>.log` on Linux (not `$TMPDIR` as the omac docs say).
+- V: `herdr --remote` runs `ssh` by bare name from PATH, so the e2e client uses a wrapper with its own known_hosts.
+- C: omac strips `OPENCODE_CONFIG`/`OPENCODE_CONFIG_DIR` in the sandbox (allowlisted only for its v2 service), and OpenCode has no config flag, so plugins must live in `~/.config/opencode/plugins/`.
+
 ## Claude / OpenCode hooks
 - C: claude `--settings <file-or-json>` loads extra settings (so hooks don't need to be written to `~/.claude`). omac passes args after `--` to the harness.
 - C: herdr's official claude hook no-ops without `HERDR_ENV`/`HERDR_SOCKET_PATH`/`HERDR_PANE_ID` (all stripped in the sandbox).

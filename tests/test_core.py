@@ -80,6 +80,24 @@ class EnvTests(unittest.TestCase):
         self.assertEqual(core.effective_relay_mode("native", "linux"), "native")
 
 
+class HarnessArgsTests(unittest.TestCase):
+    def test_claude_settings_only_with_skill(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skill = Path(tmp)
+            self.assertEqual(core.harness_args("claude-code", skill), [])
+            (skill / "omac.yaml").write_text("name: herdr-bridge\n")
+            args = core.harness_args("claude-code", skill)
+            self.assertEqual(args[0], "--settings")
+            hook = json.loads(args[1])["hooks"]["SessionStart"][0]["hooks"][0]
+            self.assertIn("$OMAC_HERDR_BRIDGE_BASE/session", hook["command"])
+            self.assertTrue(hook["command"].rstrip().endswith("exit 0"))
+            self.assertEqual(core.harness_args("opencode", skill), [])
+
+    def test_launcher_path_exported(self):
+        env = core.launch_env({"PATH": "/usr/bin"}, "claude-code", "native")
+        self.assertTrue(env["OMAC_HERDR_LAUNCHER"].endswith("plugin/launch.py"))
+
+
 class ResumeTests(unittest.TestCase):
     def test_resume_argv_uses_launcher(self):
         argv = core.resume_argv("claude-code", CLAUDE_ID, "/home/dev/repo")

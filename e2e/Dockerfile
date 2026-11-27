@@ -11,8 +11,10 @@ COPY e2e/bin/herdr e2e/bin/omac e2e/fixtures/claude /usr/local/bin/
 COPY herdr-plugin.toml /opt/omac-herdr/
 COPY plugin /opt/omac-herdr/plugin
 COPY relay /opt/omac-herdr/relay
+COPY skill /opt/omac-herdr/skill
 RUN chmod -R a+rX /opt/omac-herdr && chown -R dev:dev /home/dev && chmod 700 /home/dev/.ssh \
     && cd /home/dev/work/repo \
+    && echo https://example.org > .fake-url && chown dev:dev .fake-url \
     && su dev -c 'git init -q && git -c user.name=dev -c user.email=dev@example.invalid commit -q --allow-empty -m init'
 RUN printf 'PasswordAuthentication no\nPermitRootLogin no\n' >> /etc/ssh/sshd_config
 EXPOSE 22

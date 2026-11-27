@@ -1,11 +1,13 @@
 """herdr plugin actions (run in the background by herdr, not in a pane).
 
   python3 action.py start [<harness>]   open a tab/split in the focused pane's cwd and launch an agent there
+  python3 action.py install-skill       install the herdr-bridge omac skill (+ OpenCode hook) and register it
 """
 from __future__ import annotations
 
 import os
 import shlex
+import shutil
 import sys
 from pathlib import Path
 
@@ -52,12 +54,40 @@ def start(harness_arg: "str | None") -> int:
     return 0
 
 
+def install_skill() -> int:
+    """Copy the skill to the user-global skill root (read-only inside the sandbox),
+    install the OpenCode hook, then run `omac register` visibly in a new tab: the
+    user sees exactly what omac registers and answers any prompt themselves."""
+    herdr = Herdr()
+    source = core.plugin_root() / "skill" / core.SKILL_NAME
+    target = core.skill_dir()
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(source, target)
+    notes = [f"skill copied to {target}"]
+    opencode_plugins = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "opencode" / "plugins"
+    if shutil.which("opencode") or opencode_plugins.parent.is_dir():
+        opencode_plugins.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source / "hooks" / "opencode-herdr-bridge.js", opencode_plugins / "omac-herdr-bridge.js")
+        notes.append(f"OpenCode hook installed in {opencode_plugins}")
+    params = {"cwd": str(Path.home()), "focus": not core.decision_pending(), "label": "omac register"}
+    if os.environ.get("HERDR_WORKSPACE_ID"):
+        params["workspace_id"] = os.environ["HERDR_WORKSPACE_ID"]
+    pane_id = _new_pane_id(herdr.call("tab.create", params))
+    script = "; ".join([*(f"echo {shlex.quote('omac-herdr: ' + n)}" for n in notes),
+                        f"omac register {core.SKILL_NAME} --global --force",
+                        "echo; echo 'omac-herdr: done. You can close this tab.'"])
+    herdr.call("pane.send_input", {"pane_id": pane_id, "text": script, "keys": ["Enter"]})
+    return 0
+
+
 def main(argv) -> int:
-    if not argv or argv[0] != "start":
+    commands = {"start": lambda: start(argv[1] if len(argv) > 1 else None), "install-skill": install_skill}
+    if not argv or argv[0] not in commands:
         print(__doc__, file=sys.stderr)
         return 2
     try:
-        return start(argv[1] if len(argv) > 1 else None)
+        return commands[argv[0]]()
     except (HerdrError, ValueError) as exc:
         print(f"omac-herdr: {exc}", file=sys.stderr)
         return 1

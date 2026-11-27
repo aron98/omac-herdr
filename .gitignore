@@ -3,3 +3,4 @@ e2e/known_hosts
 e2e/authorized_keys
 __pycache__/
 *.pyc
+e2e/last-run.log

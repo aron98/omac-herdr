@@ -1,0 +1,5 @@
+#!/bin/sh
+# Used only by the e2e test client (first on its PATH): herdr --remote runs `ssh` by
+# bare name, and this keeps the container's host key out of ~/.ssh/known_hosts.
+E2E="$(cd "$(dirname "$0")/.." && pwd)"
+exec /usr/bin/ssh -o UserKnownHostsFile="$E2E/known_hosts" -o StrictHostKeyChecking=accept-new "$@"

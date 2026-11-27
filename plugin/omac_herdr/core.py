@@ -190,13 +190,31 @@ def omac_argv(command: str, harness: str, omac_args: List[str], session_id: Opti
     return argv
 
 
+# Runs inside the sandbox (as a Claude SessionStart hook): posts Claude's hook JSON,
+# which carries session_id, to the herdr-bridge sidecar through omac's facade.
+# Never fails the hook; a no-op when the skill is not mounted.
+CLAUDE_SESSION_HOOK = (
+    '[ -n "$OMAC_HERDR_BRIDGE_BASE" ] && curl -s -m 3 -o /dev/null '
+    '-H "X-Omac-Facade-Token: $OMAC_FACADE_TOKEN" -H "Content-Type: application/json" '
+    '--data-binary @- "$OMAC_HERDR_BRIDGE_BASE/session"; exit 0'
+)
+
+
+def skill_installed(skill: Optional[Path] = None) -> bool:
+    return ((skill or skill_dir()) / "omac.yaml").is_file()
+
+
+def claude_settings() -> str:
+    hook = {"type": "command", "command": CLAUDE_SESSION_HOOK, "timeout": 5}
+    return json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}, separators=(",", ":"))
+
+
 def harness_args(harness: str, skill: Optional[Path] = None) -> List[str]:
-    """Extra harness args: load the herdr-bridge Claude hooks from the (sandbox
-    read-only) skill dir via --settings instead of writing to ~/.claude."""
-    skill = skill or skill_dir()
-    settings = skill / "hooks" / "claude-settings.json"
-    if normalize_harness(harness) == "claude-code" and settings.is_file():
-        return ["--settings", str(settings)]
+    """Extra harness args. Claude gets the session hook inline via --settings, so
+    nothing is written to the agent-writable ~/.claude and the hook definition
+    always comes from the host. OpenCode loads its hook as a plugin (SPEC §4.3)."""
+    if normalize_harness(harness) == "claude-code" and skill_installed(skill):
+        return ["--settings", claude_settings()]
     return []
 
 
@@ -206,6 +224,7 @@ def launch_env(base: Mapping[str, str], harness: str, relay_mode: str,
     harness = normalize_harness(harness)
     env["HERDR_AGENT"] = agent_label(harness)        # detection hint, read from the omac process environ
     env["OMAC_HERDR_HARNESS"] = harness              # for the herdr-bridge sidecar (env_passthrough)
+    env["OMAC_HERDR_LAUNCHER"] = str(launcher_path())  # sidecar builds resume commands with it
     if relay_mode != "native":
         relay = relay or relay_dir()
         parts = [p for p in env.get("PATH", "").split(os.pathsep) if p and Path(p) != relay]

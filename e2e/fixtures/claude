@@ -1,8 +1,29 @@
-#!/bin/sh
-# Fake "claude" for e2e: makes one network request (triggers omac's prompt), then idles.
-# The URL comes from ./.fake-url: env vars like FAKE_URL are stripped by the sandbox.
-URL="$(cat .fake-url 2>/dev/null || echo https://example.org)"
-echo "fake-claude: requesting $URL"
-curl -s -o /dev/null -w "RESULT HTTP %{http_code}\n" "$URL"
-echo "fake-claude: idle"
-exec sleep 3600
+#!/usr/bin/env python3
+"""Fake `claude` for e2e. Mimics what omac-herdr relies on:
+- runs SessionStart hooks from `--settings <json>` with Claude's hook JSON on stdin
+- `--resume <id>` resumes that session id
+- if ./.fake-url exists, makes one request to it (env vars are stripped by the sandbox)
+"""
+import json, os, subprocess, sys, time, uuid
+
+args, settings, resume = sys.argv[1:], None, None
+for i, a in enumerate(args):
+    if a == "--settings" and i + 1 < len(args):
+        settings = args[i + 1]
+    if a == "--resume" and i + 1 < len(args):
+        resume = args[i + 1]
+sid = resume or str(uuid.uuid4())
+print(f"fake-claude: {'resumed' if resume else 'started'} session {sid}", flush=True)
+if settings:
+    payload = json.dumps({"session_id": sid, "hook_event_name": "SessionStart",
+                          "source": "resume" if resume else "startup", "cwd": os.getcwd()})
+    for group in json.loads(settings).get("hooks", {}).get("SessionStart", []):
+        for hook in group.get("hooks", []):
+            r = subprocess.run(["sh", "-c", hook["command"]], input=payload.encode())
+            print(f"fake-claude: SessionStart hook exit {r.returncode}", flush=True)
+if os.path.exists(".fake-url"):
+    url = open(".fake-url").read().strip()
+    print(f"fake-claude: requesting {url}", flush=True)
+    subprocess.run(["curl", "-s", "-o", "/dev/null", "-w", "RESULT HTTP %{http_code}\n", url])
+print("fake-claude: idle", flush=True)
+time.sleep(3600)

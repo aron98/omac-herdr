@@ -144,11 +144,11 @@ def check_skill() -> List[Check]:
     target, source = core.skill_dir(), core.plugin_root() / "skill" / core.SKILL_NAME
     if not core.skill_installed(target):
         return [Check(WARN, "herdr-bridge skill", "not installed: restore/resume is off",
-                      "run the 'omac: install/update the herdr-bridge skill' action")]
+                      "herdr plugin action invoke omac-herdr.install-skill")]
     checks = []
     if tree_hash(target) != tree_hash(source):
         checks.append(Check(WARN, "herdr-bridge skill", f"{target} differs from this plugin version",
-                            "run the install/update skill action again"))
+                            "herdr plugin action invoke omac-herdr.install-skill"))
     else:
         checks.append(Check(OK, "herdr-bridge skill", f"installed at {target}"))
     _, out = run(["omac", "list"]) if shutil.which("omac") else (1, "")
@@ -165,7 +165,7 @@ def check_skill() -> List[Check]:
             "omac-herdr-bridge.js"
         same = hook.is_file() and hook.read_bytes() == (source / "hooks" / "opencode-herdr-bridge.js").read_bytes()
         checks.append(Check(OK if same else WARN, "OpenCode hook", str(hook) if same else "missing or outdated",
-                            "" if same else "run the install/update skill action again"))
+                            "" if same else "herdr plugin action invoke omac-herdr.install-skill"))
     return checks
 
 

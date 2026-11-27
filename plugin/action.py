@@ -119,7 +119,7 @@ def worktree_created() -> int:
     if path and core.relay_placement_problem(Path(path)) is None:
         Herdr().call("notification.show", {
             "title": "omac-herdr: new worktree",
-            "body": f"{os.path.basename(path)}: focus it and run 'omac: start …' to work there sandboxed"[:240]})
+            "body": f"{os.path.basename(path)}: start a sandboxed agent there: herdr plugin action invoke omac-herdr.start-claude"[:240]})
     return 0
 
 

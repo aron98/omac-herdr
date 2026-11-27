@@ -39,19 +39,37 @@ herdr plugin link "$PWD/omac-herdr"
 
 ## Usage
 
-- **Start an agent:** run the `omac: start Claude Code (sandboxed)` or `omac: start OpenCode (sandboxed)`
-  plugin action. The agent opens in a new tab (or split, see below) in the focused pane's directory, as
+Plugin actions run from the herdr CLI inside a herdr pane (the focused pane's folder is where an
+agent starts), or from a key binding:
+
+```sh
+herdr plugin action invoke omac-herdr.start-claude      # or omac-herdr.start-opencode
+herdr plugin action invoke omac-herdr.install-skill
+herdr plugin action invoke omac-herdr.doctor
+```
+
+```toml
+# ~/.config/herdr/config.toml, then: herdr server reload-config
+[[keys.command]]
+key = "prefix+c"
+type = "plugin_action"
+command = "omac-herdr.start-claude"
+description = "omac: start Claude Code (sandboxed)"
+```
+
+
+- **Start an agent:** run `omac-herdr.start-claude` or `omac-herdr.start-opencode`. The agent opens in a new tab (or split, see below) in the focused pane's directory, as
   `omac start <harness>`. In any herdr pane you can also run
   `python3 /path/to/omac-herdr/plugin/launch.py start claude-code`.
 - **Answer decisions:** when omac needs you (network access, skill approvals, protected files), the pane
   shows **blocked** and a popup appears on your client. Pick a number. Enter selects omac's default (Deny),
   and `q` cancels. Unanswered decisions are denied when omac's timeout expires. Several decisions queue up,
   one popup at a time.
-- **Enable restore:** run the `omac: install/update the herdr-bridge skill` action once. It installs the
+- **Enable restore:** run `omac-herdr.install-skill` once. It installs the
   herdr-bridge omac skill (plus an OpenCode plugin if OpenCode is present) and runs
   `omac register herdr-bridge --global` in a new tab, so you see what omac registers. Run it again after
   updating the plugin.
-- **Doctor:** the `omac: doctor` action opens a report: versions, configuration, skill
+- **Doctor:** `omac-herdr.doctor` opens a report: versions, configuration, skill
   registration, and live sandbox probes that confirm, on your machine, that sandboxed agents can't
   write the plugin or reach herdr.
 - **New worktrees:** when herdr creates a worktree you get a notification. Agents are never started

@@ -1,6 +1,7 @@
 {
   "place": "none",
   "title": "omac decision",
+  "focusable": true,
   "overlay": { "kind": "dialog", "width": 640, "height": 480 },
   "palette": [
     { "title": "omac: start Claude Code (sandboxed)", "command": "tab.new", "group": "omac",

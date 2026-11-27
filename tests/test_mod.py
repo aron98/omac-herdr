@@ -34,5 +34,56 @@ class ModTests(unittest.TestCase):
         self.assertNotIn("terminals()", self.source())      # content never comes from terminal data
 
 
+class ProgramsTests(unittest.TestCase):
+    def test_merge_keeps_user_entries(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "programs.json").write_text(json.dumps({"programs": {"lazygit": {"name": "Git"}}, "shells": ["xonsh"]}))
+            install.install_programs(home)
+            data = json.loads((home / "programs.json").read_text())
+            self.assertEqual(data["programs"]["lazygit"], {"name": "Git"})
+            self.assertEqual(data["shells"], ["xonsh"])
+            entry = data["programs"]["omac-claude-code"]
+            self.assertEqual(entry["match"], ["omac-claude-code"])
+            self.assertEqual(entry["run"][2:], ["start", "claude-code"])
+            self.assertTrue((ROOT / "mod" / "omac-herdr" / Path(entry["icon"]).name).is_file())
+
+    def test_refuses_broken_file(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "programs.json").write_text("{broken")
+            with self.assertRaises(RuntimeError):
+                install.install_programs(Path(tmp))
+            self.assertEqual((Path(tmp) / "programs.json").read_text(), "{broken")
+
+
+class RewriterTests(unittest.TestCase):
+    def setUp(self):
+        from omac_herdr import ptyproxy
+        self.rw = ptyproxy.Rewriter({"claude-code": "omac-claude-code"})
+
+    def test_rewrites_app_field_only(self):
+        seq = b"hi\x1b]7501;state=idle:app=claude-code:msg=YXBwPWNsYXVkZS1jb2Rl\x1b\\there"
+        self.assertEqual(self.rw.feed(seq),
+                         b"hi\x1b]7501;state=idle:app=omac-claude-code:msg=YXBwPWNsYXVkZS1jb2Rl\x1b\\there")
+
+    def test_split_across_reads_and_bel_terminator(self):
+        data = b"a\x1b]7501;state=working:app=claude-code\x07b"
+        out = b"".join(self.rw.feed(data[i:i + 3]) for i in range(0, len(data), 3)) + self.rw.flush()
+        self.assertEqual(out, b"a\x1b]7501;state=working:app=omac-claude-code\x07b")
+
+    def test_leaves_everything_else(self):
+        for data in (b"plain text app=claude-code", b"\x1b]0;title app=claude-code\x07",
+                     b"\x1b]7501;state=idle:app=claude-codex\x1b\\", b"\x1b]7501;state=idle:app=other\x1b\\"):
+            self.assertEqual(self.rw.feed(data) + self.rw.flush(), data)
+
+    def test_unterminated_garbage_is_not_held_forever(self):
+        from omac_herdr import ptyproxy
+        data = b"\x1b]7501;" + b"x" * (ptyproxy.MAX_PENDING + 10)
+        self.assertEqual(self.rw.feed(data), data)
+
+
 if __name__ == "__main__":
     unittest.main()

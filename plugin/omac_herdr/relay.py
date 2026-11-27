@@ -226,7 +226,10 @@ def relay_decision(dialog: Dialog, env=os.environ, poll: float = 0.5) -> Optiona
                 else:                              # Core: lock only around check-and-open (mod.open toggles)
                     _acquire(lock, poll, flag)
                     try:
+                        had = getattr(fe, "ask_pane", None)
                         fe.ensure_ask(req_file)
+                        if getattr(fe, "ask_pane", None) and not had:
+                            fe.remember_ask(req_file)
                     finally:
                         fcntl.flock(lock, fcntl.LOCK_UN)
                 flag.tick()
@@ -238,6 +241,7 @@ def relay_decision(dialog: Dialog, env=os.environ, poll: float = 0.5) -> Optiona
         return None                                # herdr went away: deny (finally releases what it can)
     finally:
         flag.release()
+        fe.close_ask()
         for path in (req_file, answer_path(req_file)):
             try:
                 path.unlink()

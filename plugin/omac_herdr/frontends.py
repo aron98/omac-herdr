@@ -114,6 +114,12 @@ class Tui:
                 _log(f"popup failed: {exc}")
         return self.opened
 
+    def close_ask(self) -> None:
+        pass                       # the popup closes itself
+
+    def remember_ask(self, req_file: Path) -> None:
+        pass
+
     @staticmethod
     def reap(request: dict) -> None:
         TuiFlag(Herdr(), request.get("terminal"), request.get("pane"), request.get("agent") or "unknown").release()
@@ -200,6 +206,7 @@ class Core:
         self.hc = shutil.which("hc", path=env.get("PATH"))
         self.app = shutil.which("herdr-app", path=env.get("PATH"))
         self.last_open = 0.0
+        self.ask_pane: Optional[str] = None      # our decision pane in the agent's tab
 
     def state_dir(self) -> Path:
         return core.core_state_dir()
@@ -217,6 +224,18 @@ class Core:
     def request_fields(self, flag: "CoreFlag") -> Dict[str, object]:
         return {"terminal": self.terminal, "tty": flag.tty, "saved": flag.saved, "ours": flag.ours}
 
+    def remember_ask(self, req_file: Path) -> None:
+        """Record our decision pane in the request, so the reaper can close it."""
+        if self.ask_pane:
+            try:
+                data = json.loads(req_file.read_text())
+                data["ask_pane"] = self.ask_pane
+                tmp = req_file.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(data))
+                os.replace(tmp, req_file)
+            except (OSError, ValueError):
+                pass
+
     def notify(self, title: str, body: str) -> None:
         pass  # the blocked status drives the app's own attention; the ask mod plays the sound
 
@@ -230,9 +249,56 @@ class Core:
         except ValueError:
             return False
 
+    def app_json(self, *args: str) -> dict:
+        try:
+            return json.loads(run([self.app, *args], timeout=5) or "{}")
+        except ValueError:
+            return {}
+
+    def agent_pane(self) -> Optional[str]:
+        """The pane showing this agent's terminal, from `herdr-app ls` (None for a
+        background sub-agent without a pane)."""
+        found: list = []
+
+        def walk(node):
+            if isinstance(node, dict):
+                if node.get("terminal") == self.terminal and node.get("pane"):
+                    found.append(node["pane"])
+                for value in node.values():
+                    walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+        walk(self.app_json("ls"))
+        return found[0] if found else None
+
+    def split_ask(self, req_file: Path) -> bool:
+        """Show the decision as a pane in the agent's own tab: nothing else is blocked, and
+        the agent's blocked status (!) points the user there. pane.split takes focus, so
+        put the user's focus back where it was."""
+        pane = self.agent_pane()
+        if not pane:
+            return False
+        focused = self.app_json("status").get("focused_pane")
+        spec = {"direction": "down", "pane": pane, "mod": ASK_MOD, "props": {"request": req_file.stem}}
+        self.ask_pane = self.app_json("do", "pane.split", json.dumps(spec)).get("pane")
+        if self.ask_pane and focused and focused != self.ask_pane:
+            run([self.app, "do", "pane.focus", "--pane", focused], timeout=5)
+        return bool(self.ask_pane)
+
+    def close_ask(self) -> None:
+        if self.ask_pane:
+            run([self.app, "do", "pane.close", "--pane", self.ask_pane], timeout=5)
+            self.ask_pane = None
+
     def ensure_ask(self, req_file: Path) -> bool:
-        """Open the ask mod unless it is showing. mod.open toggles, so check first
-        (callers hold ask_lock so two relays can't toggle it shut)."""
+        """Prefer a decision pane in the agent's tab; fall back to the app-wide dialog
+        for agents without a pane. mod.open toggles, so check before opening (callers
+        hold the lock so two relays can't toggle it shut)."""
+        if self.ask_pane:
+            return True
+        if time.time() - self.last_open >= self.RETRY_SECONDS and self.split_ask(req_file):
+            return True
         if self.overlay_open():
             return True
         if time.time() - self.last_open < self.RETRY_SECONDS:
@@ -243,6 +309,10 @@ class Core:
 
     @staticmethod
     def reap(request: dict) -> None:
+        app = shutil.which("herdr-app")
+        pane = request.get("ask_pane")
+        if app and isinstance(pane, str) and pane.isalnum():
+            run([app, "do", "pane.close", "--pane", pane], timeout=5)
         hc = shutil.which("hc")
         if hc and request.get("terminal"):
             CoreFlag(hc, request["terminal"], request.get("tty"), saved=request.get("saved"),

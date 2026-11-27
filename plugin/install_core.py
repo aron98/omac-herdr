@@ -25,7 +25,7 @@ def main() -> int:
         print(f"omac-herdr: {problem}", file=sys.stderr)
         return 2
     try:
-        for note in install.install_core_mods() + install.install_skill():
+        for note in install.install_core_mods() + install.install_programs() + install.install_skill():
             print(f"omac-herdr: {note}")
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"omac-herdr: install failed: {exc}", file=sys.stderr)

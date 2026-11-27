@@ -34,12 +34,25 @@ async function oldestPending() {
   return pending[0] ?? null;
 }
 
+// Two ways it shows up:
+//  - as a pane in the waiting agent's own tab (props.request = one request id), split there
+//    by the relay, which also closes it: nothing else in the app is blocked;
+//  - as the app-wide dialog (props.overlay) for agents without a pane: oldest request first.
+async function load(id) {
+  try {
+    const req = JSON.parse(await fs.readFile(`${DIR}/${id}.json`, "utf8"));
+    return valid(req) && !(await fs.exists(`${DIR}/${id}.json.answer`)) ? { id, req } : null;
+  } catch { return null; }
+}
+
 export default class Ask extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
-    this.handle.focus();
+    this.pane = typeof props()?.request === "string" && /^[0-9a-f]{32}$/.test(props().request);
+    if (!this.pane) this.handle.focus();      // the in-tab pane never takes the keyboard by itself
     this.item = null;
     this.loaded = false;
+    this.answered = null;
     if (checking()) return;
     this.next(cx);
     // A request disappears when its relay finishes or omac times out (the relay/reaper delete it).
@@ -53,13 +66,18 @@ export default class Ask extends View {
     });
   }
 
-  // Show the oldest pending request, or close when nothing is left.
+  // Pane: its one request (the relay closes the pane). Dialog: the oldest pending one,
+  // or close when nothing is left.
   next(cx) {
     cx.spawn(async (cx) => {
       const previous = this.item?.id;
-      this.item = await oldestPending();
+      this.item = this.pane ? await load(props().request) : await oldestPending();
       this.loaded = true;
-      if (!this.item) { closeOverlay(props().overlay); return; }
+      if (!this.item) {
+        if (!this.pane) closeOverlay(props().overlay);
+        cx.notify();
+        return;
+      }
       if (this.item.id !== previous) playSound("blocked");
       cx.notify();
     });
@@ -76,6 +94,7 @@ export default class Ask extends View {
         const r = await exec("sh", ["-c", 'printf %s "$1" > "$2.tmp" && mv "$2.tmp" "$2"', "sh", label,
                                     `${DIR}/${id}.json.answer`]);
         if (r.code !== 0) console.log(`omac-herdr: could not write answer: ${r.stderr}`);
+        else this.answered = label || "Cancelled (deny)";
       }
       this.busy = false;
       this.next(cx);
@@ -99,7 +118,7 @@ export default class Ask extends View {
       .size_full().min_h(0).p(16).gap(10).rounded(8).bg(t.popover).text_size(13)
       .child(h_flex().items_center()
         .child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground)
-          .child(req?.title ?? (this.loaded ? "omac: no decision waiting" : "omac")))
+          .child(req?.title ?? (this.answered ? `Answered: ${this.answered}` : this.loaded ? "omac: no decision waiting" : "omac")))
         .child(div().text_size(11).text_color(t.dim).child("omac sandbox")))
       .child(div().text_color(t.dim).child(where))
       .child(div().flex_1().min_h(0).overflow_y_scrollbar().text_color(t.muted).child(req?.text ?? ""))

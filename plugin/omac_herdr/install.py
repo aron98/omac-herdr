@@ -59,6 +59,43 @@ def render_mod(name: str, root: Optional[Path] = None, state: Optional[Path] = N
     return files
 
 
+def program_entries(root: Optional[Path] = None) -> dict:
+    """programs.json entries for the sandboxed agents: their own name and "behind bars"
+    icon (matched on the app name the pty proxy reports), plus `run` so they appear in the
+    app's own new-agent menu."""
+    root = root or core.plugin_root()
+    launcher = str(root / "plugin" / "launch.py")
+    entries = {}
+    for harness, (name, icon) in {"claude-code": ("Claude Code (omac)", "claude-omac.svg"),
+                                  "opencode": ("OpenCode (omac)", "opencode-omac.svg")}.items():
+        app = core.SANDBOXED_APPS[harness]
+        entries[app] = {"name": name, "icon": f"mods/omac-herdr/{icon}", "tint": False,
+                        "match": [app], "run": ["python3", launcher, "start", harness]}
+    return entries
+
+
+def install_programs(app_home: Optional[Path] = None) -> List[str]:
+    """Merge our entries into programs.json, keeping everything else the user has there."""
+    path = (app_home or herdr_app_home()) / "programs.json"
+    data = {}
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text())
+        except ValueError as exc:
+            raise RuntimeError(f"{path} is not valid JSON ({exc}); fix it and run the installer again")
+        if not isinstance(data, dict):
+            raise RuntimeError(f"{path}: expected a JSON object")
+    programs = data.setdefault("programs", {})
+    if not isinstance(programs, dict):
+        raise RuntimeError(f"{path}: \"programs\" must be an object")
+    programs.update(program_entries())
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, path)
+    error = path.with_suffix(".error")
+    return [f"programs updated: {path}" + (f" (the app reports: {error.read_text().strip()})" if error.is_file() else "")]
+
+
 def install_core_mods(app_home: Optional[Path] = None) -> List[str]:
     """Write the Herdr app mods (palette entries + decision dialog) and check them."""
     mods = (app_home or herdr_app_home()) / "mods"

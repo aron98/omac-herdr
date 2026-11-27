@@ -126,6 +126,11 @@ def main(argv=None) -> int:
             env["OMAC_HERDR_TERMINAL"] = terminal   # stable across pane moves (relay + sidecar)
     os.chdir(workdir)
     env["PWD"] = str(workdir)
+    if frontend == frontends.CORE and config.get("core_icons", True):
+        # Herdr Core: relay through a pseudo-terminal that renames the agent's reported app
+        # (omac-claude-code / omac-opencode), so the Herdr app shows the sandbox icon.
+        from omac_herdr import ptyproxy
+        return ptyproxy.run(argv_, env, str(workdir), core.SANDBOXED_APPS)
     os.execvpe(argv_[0], argv_, env)     # HERDR_AGENT must be in omac's own environ block
     return 0                             # not reached
 

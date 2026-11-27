@@ -31,8 +31,12 @@ HARNESSES: Dict[str, Dict[str, str]] = {
 HARNESS_ALIASES = {"claude": "claude-code", "cc": "claude-code"}
 
 RELAY_MODES = ("auto", "relay", "observe", "native")
+# Herdr Core: app names the agents report (OSC 7501) -> names for the sandboxed variants,
+# mapped to the "behind bars" icons in programs.json (install.install_programs).
+SANDBOXED_APPS = {"claude-code": "omac-claude-code", "opencode": "omac-opencode"}
 PLACEMENTS = ("tab", "split")
-DEFAULT_CONFIG = {"default_harness": "claude-code", "relay": "auto", "placement": "tab", "omac_args": []}
+DEFAULT_CONFIG = {"default_harness": "claude-code", "relay": "auto", "placement": "tab", "omac_args": [],
+                  "core_icons": True}
 # Flags users may add to `omac start|continue` via config. Anything that weakens the
 # sandbox (--no-sandbox, --sandbox, --open-port, --inner, ...) is deliberately absent.
 OMAC_ARG_ALLOWLIST = {
@@ -182,6 +186,8 @@ def load_config(path: Optional[Path] = None) -> Dict[str, object]:
     if config["placement"] not in PLACEMENTS:
         raise ConfigError(f"placement must be one of {PLACEMENTS}")
     config["omac_args"] = validate_omac_args(config["omac_args"])
+    if not isinstance(config["core_icons"], bool):
+        raise ConfigError("core_icons must be true or false")
     return config
 
 

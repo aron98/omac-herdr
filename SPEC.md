@@ -418,6 +418,22 @@ Verified in the spike (§12.7):
 5. Queueing, timeouts, the reaper and expiry work as in the TUI version. The ask mod answers the oldest pending
    request; the relay re-opens it while its own request is pending and the overlay is closed.
 
+### 12.4a Per-agent decisions and sandbox icons (user feedback)
+
+- **Decisions don't block the whole app.** The relay splits the decision as a pane **into the
+  waiting agent's own tab** (`herdr-app do pane.split {direction: down, pane: <agent pane>, mod:
+  omac-herdr, props: {request}}`). `pane.split` takes focus, so the relay focuses the previous pane
+  again right away. The agent's blocked status ("!") points the user there. The relay closes the
+  pane when the decision ends (the reaper closes it if omac killed the relay). Agents without a
+  pane (background sub-agents) fall back to the app-wide dialog.
+- **Sandboxed agents look different.** In Herdr Core the launcher runs omac on a small
+  pseudo-terminal proxy (`ptyproxy.py`) that rewrites only the `app=` field of the agent's
+  OSC 7501 reports (`claude-code` → `omac-claude-code`, `opencode` → `omac-opencode`).
+  `programs.json` entries (merged by the installer) give these names their own label
+  ("Claude Code (omac)") and a "behind bars" icon, and a `run` command so they appear in the
+  app's own new-agent menu. Config `core_icons: false` turns the proxy off. Not used for the
+  herdr TUI, whose process-based detection needs the agent in the foreground.
+
 ### 12.5 Session and restore (G3, G4)
 
 - The core keeps agents alive across app restarts and `hc server restart`, so routine restarts need no resume.

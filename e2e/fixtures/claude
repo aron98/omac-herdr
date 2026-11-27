@@ -3,6 +3,8 @@
 - runs SessionStart hooks from `--settings <json>` with Claude's hook JSON on stdin
 - `--resume <id>` resumes that session id
 - if ./.fake-url exists, makes one request to it (env vars are stripped by the sandbox)
+- ./.fake-delay N: wait N seconds before that; ./.fake-clear: then start a new session
+  and run SessionStart hooks again (like Claude's /clear)
 """
 import json, os, subprocess, sys, time, uuid
 
@@ -14,13 +16,24 @@ for i, a in enumerate(args):
         resume = args[i + 1]
 sid = resume or str(uuid.uuid4())
 print(f"fake-claude: {'resumed' if resume else 'started'} session {sid}", flush=True)
-if settings:
+def run_hooks(sid, source):
+    if not settings:
+        return
     payload = json.dumps({"session_id": sid, "hook_event_name": "SessionStart",
-                          "source": "resume" if resume else "startup", "cwd": os.getcwd()})
+                          "source": source, "cwd": os.getcwd()})
     for group in json.loads(settings).get("hooks", {}).get("SessionStart", []):
         for hook in group.get("hooks", []):
             r = subprocess.run(["sh", "-c", hook["command"]], input=payload.encode())
             print(f"fake-claude: SessionStart hook exit {r.returncode}", flush=True)
+
+
+run_hooks(sid, "resume" if resume else "startup")
+if os.path.exists(".fake-delay"):
+    time.sleep(float(open(".fake-delay").read().strip() or 0))
+if os.path.exists(".fake-clear"):
+    sid = str(uuid.uuid4())
+    print(f"fake-claude: cleared, new session {sid}", flush=True)
+    run_hooks(sid, "clear")
 if os.path.exists(".fake-url"):
     url = open(".fake-url").read().strip()
     print(f"fake-claude: requesting {url}", flush=True)

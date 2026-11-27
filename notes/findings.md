@@ -63,6 +63,11 @@ V = verified by running it, C = read in code/docs, I = inference.
 - V: `herdr --remote` runs `ssh` by bare name from PATH, so the e2e client uses a wrapper with its own known_hosts.
 - C: omac strips `OPENCODE_CONFIG`/`OPENCODE_CONFIG_DIR` in the sandbox (allowlisted only for its v2 service), and OpenCode has no config flag, so plugins must live in `~/.config/opencode/plugins/`.
 
+- V: **pane ids change when a pane moves** (`w2:p2` → `w3:p1` on a move to a new workspace); `terminal_id` stays. `pane.get` does not accept a terminal id, so we resolve via `pane.list`.
+- V/C: **a decision erased the resume command.** herdr drops a stored `resume_argv` when another source takes the pane (`reconcile_reported_resume`) and when the same source releases it (`forget_reported_resume_of`). Experiment: an agent that only reported kept its resume command; one that also went blocked → released lost it. Fix: same source + re-report after release.
+- V: `worktree.created` gives the new worktree's path via the plugin context; herdr puts worktrees in `~/.herdr/worktrees/<repo>/<branch>`.
+- V (macOS + Linux): the doctor's live probes (`omac sandbox run` in an empty temp dir) confirm the plugin, state dir and skill dir are unwritable from the sandbox, with no `HERDR_*` env and no socket access.
+
 ## Claude / OpenCode hooks
 - C: claude `--settings <file-or-json>` loads extra settings (so hooks don't need to be written to `~/.claude`). omac passes args after `--` to the harness.
 - C: herdr's official claude hook no-ops without `HERDR_ENV`/`HERDR_SOCKET_PATH`/`HERDR_PANE_ID` (all stripped in the sandbox).

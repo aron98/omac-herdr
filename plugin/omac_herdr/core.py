@@ -13,6 +13,10 @@ from pathlib import Path
 from typing import Dict, List, Mapping, Optional
 
 PLUGIN_ID = "omac-herdr"
+# One source for the sidecar's session reports and the relay's blocked flag. herdr drops a
+# stored resume command when *another* source takes the pane (reconcile_reported_resume) and
+# when the same source releases it (forget_reported_resume_of). Sharing the source keeps the
+# command while the pane is blocked; the relay re-reports the session after releasing it.
 SOURCE = "custom:omac-herdr"
 SKILL_NAME = "herdr-bridge"
 
@@ -96,6 +100,30 @@ def decision_pending() -> bool:
     requests = state_dir() / "requests"
     return requests.is_dir() and any(p.suffix == ".json" and not p.name.startswith("observe-")
                                      for p in requests.iterdir())
+
+
+def session_file(terminal: str) -> Optional[Path]:
+    """Last session report for a terminal, written by the herdr-bridge sidecar into the
+    plugin state dir (not writable from the sandbox). None for an unsafe terminal id."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", terminal or ""):
+        return None
+    return state_dir() / "sessions" / f"{terminal}.json"
+
+
+def valid_session_report(params: object) -> bool:
+    """Re-check a stored report before sending it again: our source, a supported
+    harness, a valid id, and a resume command that is exactly our launcher."""
+    if not isinstance(params, dict) or params.get("source") != SOURCE:
+        return False
+    harness = next((h for h, v in HARNESSES.items() if v["agent"] == params.get("agent")), None)
+    if harness is None or not valid_session_id(harness, params.get("agent_session_id")):
+        return False
+    argv = params.get("resume_argv")
+    if argv is None:
+        return True
+    return (isinstance(argv, list) and resume_argv_ok(argv) and argv[:5] == [
+        "python3", str(launcher_path()), "resume", "--harness", harness]
+        and argv[5:7] == ["--session", params["agent_session_id"]])
 
 
 def config_dir() -> Path:
@@ -225,6 +253,7 @@ def launch_env(base: Mapping[str, str], harness: str, relay_mode: str,
     env["HERDR_AGENT"] = agent_label(harness)        # detection hint, read from the omac process environ
     env["OMAC_HERDR_HARNESS"] = harness              # for the herdr-bridge sidecar (env_passthrough)
     env["OMAC_HERDR_LAUNCHER"] = str(launcher_path())  # sidecar builds resume commands with it
+    env["OMAC_HERDR_STATE_DIR"] = str(state_dir())     # sidecar stores its last report there
     if relay_mode != "native":
         relay = relay or relay_dir()
         parts = [p for p in env.get("PATH", "").split(os.pathsep) if p and Path(p) != relay]

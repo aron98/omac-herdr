@@ -112,7 +112,40 @@ def herdr_call(socket_path: str, method: str, params: dict) -> dict:
 RETRYABLE = {"resume_not_accepted", "agent_not_detected", "pane_not_found"}
 
 
-def report_with_retry(call, params: dict, attempts: int = 30, delay: float = 1.0, sleep=None) -> bool:
+def remember(terminal: Optional[str], params: dict) -> None:
+    """Store the last report for the omac-herdr relay, which re-sends it after a
+    decision (herdr forgets resume commands when a pane's blocked state is released)."""
+    state = os.environ.get("OMAC_HERDR_STATE_DIR", "")
+    if not terminal or not os.path.isabs(state) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", terminal):
+        return
+    try:
+        folder = os.path.join(state, "sessions")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        tmp = os.path.join(folder, f".{terminal}.tmp")
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
+            json.dump({k: v for k, v in params.items() if k != "pane_id"}, fh)
+        os.replace(tmp, os.path.join(folder, f"{terminal}.json"))
+    except OSError as exc:
+        log(f"could not store session: {exc}")
+
+
+class PaneGone(Exception):
+    pass
+
+
+def current_pane(call, terminal: Optional[str], fallback: str) -> str:
+    """Pane ids change when a pane moves; the terminal id recorded by the launcher
+    does not. Resolve it before every report so we never write to another pane."""
+    if not terminal:
+        return fallback
+    for pane in call("pane.list", {}).get("panes", []):
+        if pane.get("terminal_id") == terminal:
+            return pane["pane_id"]
+    raise PaneGone(terminal)
+
+
+def report_with_retry(call, params: dict, attempts: int = 30, delay: float = 1.0, sleep=None,
+                      terminal: Optional[str] = None) -> bool:
     """herdr accepts a resume_argv only once it has detected the agent in the pane,
     and Claude's SessionStart hook fires before that. Retry instead of taking the
     pane's lifecycle authority (which would switch off herdr's own detection)."""
@@ -120,8 +153,14 @@ def report_with_retry(call, params: dict, attempts: int = 30, delay: float = 1.0
     sleep = sleep or time.sleep
     for attempt in range(attempts):
         try:
-            call("pane.report_agent_session", params)
+            pane = current_pane(call, terminal, params["pane_id"])
+            call("pane.report_agent_session", {**params, "pane_id": pane})
+            log(f"reported session for pane {pane} (resume={'resume_argv' in params})")
+            remember(terminal, params)
             return True
+        except PaneGone:
+            log("pane is gone; not reporting")
+            return False
         except RuntimeError as exc:
             code = exc.args[0].get("code") if exc.args and isinstance(exc.args[0], dict) else ""
             if code not in RETRYABLE or attempt == attempts - 1:
@@ -185,9 +224,7 @@ class Handler(BaseHTTPRequestHandler):
     @staticmethod
     def report(params: dict) -> None:
         call = lambda method, p: herdr_call(os.environ["HERDR_SOCKET_PATH"], method, p)  # noqa: E731
-        if report_with_retry(call, params):
-            log(f"reported session for pane {params['pane_id']} (resume={'resume_argv' in params})")
-        else:
+        if not report_with_retry(call, params, terminal=os.environ.get("OMAC_HERDR_TERMINAL")):
             with Handler.lock:
                 if Handler.last_reported == params["agent_session_id"]:
                     Handler.last_reported = None        # let the next hook try again

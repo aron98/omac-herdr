@@ -24,7 +24,7 @@ def main(argv) -> int:
         return 0
     try:
         request = json.loads(req_file.read_text())
-        PaneFlag(Herdr(), request.get("pane"), request.get("agent") or "unknown").release()
+        PaneFlag(Herdr(), request.get("terminal"), request.get("pane"), request.get("agent") or "unknown").release()
     except (OSError, ValueError, HerdrError):
         pass
     for path in (req_file, answer_path(req_file)):

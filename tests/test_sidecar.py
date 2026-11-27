@@ -105,23 +105,48 @@ class RetryTests(unittest.TestCase):
 
     def test_retries_until_agent_detected(self):
         call, calls = self.call_failing(["resume_not_accepted", "resume_not_accepted"])
-        self.assertTrue(sidecar.report_with_retry(call, {}, attempts=5, sleep=lambda _: None))
+        self.assertTrue(sidecar.report_with_retry(call, {"pane_id": "w1:p1"}, attempts=5, sleep=lambda _: None))
         self.assertEqual(len(calls), 3)
 
     def test_gives_up(self):
         call, calls = self.call_failing(["resume_not_accepted"] * 10)
-        self.assertFalse(sidecar.report_with_retry(call, {}, attempts=3, sleep=lambda _: None))
+        self.assertFalse(sidecar.report_with_retry(call, {"pane_id": "w1:p1"}, attempts=3, sleep=lambda _: None))
         self.assertEqual(len(calls), 3)
 
     def test_no_retry_on_other_errors(self):
         call, calls = self.call_failing(["invalid_params"])
-        self.assertFalse(sidecar.report_with_retry(call, {}, attempts=5, sleep=lambda _: None))
+        self.assertFalse(sidecar.report_with_retry(call, {"pane_id": "w1:p1"}, attempts=5, sleep=lambda _: None))
         self.assertEqual(len(calls), 1)
 
     def test_never_takes_lifecycle_authority(self):
         call, calls = self.call_failing([])
-        sidecar.report_with_retry(call, {}, sleep=lambda _: None)
+        sidecar.report_with_retry(call, {"pane_id": "w1:p1"}, sleep=lambda _: None)
         self.assertEqual(calls, ["pane.report_agent_session"])
+
+    def test_follows_moved_pane_by_terminal(self):
+        sent = []
+
+        def call(method, params):
+            if method == "pane.list":
+                return {"panes": [{"pane_id": "w1:p2", "terminal_id": "term_other"},
+                                  {"pane_id": "w3:p1", "terminal_id": "term_ours"}]}
+            sent.append(params["pane_id"])
+            return {}
+        self.assertTrue(sidecar.report_with_retry(call, {"pane_id": "w1:p2"}, terminal="term_ours",
+                                                  sleep=lambda _: None))
+        self.assertEqual(sent, ["w3:p1"])          # never the stale launch-time id
+
+    def test_gone_terminal_reports_nothing(self):
+        sent = []
+
+        def call(method, params):
+            if method == "pane.list":
+                return {"panes": [{"pane_id": "w1:p2", "terminal_id": "term_other"}]}
+            sent.append(params)
+            return {}
+        self.assertFalse(sidecar.report_with_retry(call, {"pane_id": "w1:p2"}, terminal="term_gone",
+                                                   sleep=lambda _: None))
+        self.assertEqual(sent, [])
 
 
 if __name__ == "__main__":

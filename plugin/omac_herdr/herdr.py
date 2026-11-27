@@ -24,6 +24,18 @@ class HerdrError(Exception):
         self.message = message
 
 
+def current_pane(herdr: "Herdr", terminal: Optional[str], fallback: Optional[str]) -> Optional[str]:
+    """Pane ids change when a pane moves to another tab/workspace (verified), but its
+    terminal id does not. Resolve the current pane id from the terminal id recorded at
+    launch; None if that terminal is gone. Without a terminal id, use the fallback."""
+    if not terminal:
+        return fallback
+    for pane in herdr.call("pane.list").get("panes", []):
+        if pane.get("terminal_id") == terminal:
+            return pane.get("pane_id")
+    return None
+
+
 class Herdr:
     def __init__(self, socket_path: Optional[str] = None, timeout: float = 5.0):
         path = socket_path or os.environ.get("HERDR_SOCKET_PATH")

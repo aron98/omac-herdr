@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
 
 from omac_herdr import core  # noqa: E402
+from omac_herdr.herdr import Herdr, HerdrError  # noqa: E402
 
 
 def parse(argv):
@@ -34,6 +35,13 @@ def parse(argv):
     resume.add_argument("--workdir", required=True)
     resume.add_argument("--dry-run", action="store_true")
     return parser.parse_args(argv)
+
+
+def pane_terminal(pane_id: str) -> "str | None":
+    try:
+        return Herdr(timeout=2).call("pane.get", {"pane_id": pane_id}).get("pane", {}).get("terminal_id")
+    except HerdrError:
+        return None
 
 
 def fail(message: str) -> int:
@@ -76,6 +84,10 @@ def main(argv=None) -> int:
         return 0
     if "HERDR_PANE_ID" not in os.environ:
         print("omac-herdr: not inside a herdr pane; starting without herdr integration.", file=sys.stderr)
+    else:
+        terminal = pane_terminal(os.environ["HERDR_PANE_ID"])
+        if terminal:
+            env["OMAC_HERDR_TERMINAL"] = terminal   # stable across pane moves (relay + sidecar)
     os.chdir(workdir)
     env["PWD"] = str(workdir)
     os.execvpe(argv_[0], argv_, env)     # HERDR_AGENT must be in omac's own environ block

@@ -5,8 +5,8 @@ A [herdr](https://herdr.dev) plugin that runs coding agents sandboxed by
 stays intact: herdr sees and manages each agent, and you answer every sandbox decision
 inside herdr, also when you're attached over SSH.
 
-> **Status: phase 2 of 4.** Starting agents, answering sandbox decisions in herdr, and sandboxed
-> restore/resume work. A `doctor` action and agent orchestration (phase 3) are next.
+> **Status: phase 2 of 4.** Starting agents, answering sandbox decisions in herdr, sandboxed
+> restore/resume and the doctor work. Agent orchestration (phase 3) is next.
 > See [SPEC.md](SPEC.md) for the design and [notes/findings.md](notes/findings.md) for the research behind it.
 
 ## Why
@@ -51,6 +51,11 @@ herdr plugin link "$PWD/omac-herdr"
   herdr-bridge omac skill (plus an OpenCode plugin if OpenCode is present) and runs
   `omac register herdr-bridge --global` in a new tab, so you see what omac registers. Run it again after
   updating the plugin.
+- **Doctor:** the `omac: doctor` action opens a report: versions, configuration, skill
+  registration, and live sandbox probes that confirm, on your machine, that sandboxed agents can't
+  write the plugin or reach herdr.
+- **New worktrees:** when herdr creates a worktree you get a notification. Agents are never started
+  automatically, because a new worktree is a new omac project.
 - **Restore:** after a herdr restart, each agent pane resumes its session with
   `omac continue <harness> -s <id>`, the same harness inside the sandbox. A pane whose session was
   never reported comes back as a plain shell, never as an unsandboxed agent.

@@ -1,3 +1,4 @@
+import json
 import os
 import stat
 import sys
@@ -112,6 +113,89 @@ class FailClosedTests(unittest.TestCase):
         finally:
             del os.environ["HERDR_SOCKET_PATH"]
             del os.environ["HERDR_PLUGIN_STATE_DIR"]
+
+
+class FakeHerdr:
+    def __init__(self, panes):
+        self.panes, self.calls = panes, []
+
+    def call(self, method, params=None):
+        self.calls.append((method, params))
+        if method == "pane.list":
+            return {"panes": self.panes}
+        return {}
+
+
+CLAUDE_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+
+def stored_report(**override):
+    params = {"source": relay.core.SOURCE, "agent": "claude", "agent_session_id": CLAUDE_ID,
+              "resume_argv": ["python3", str(relay.core.launcher_path()), "resume", "--harness", "claude-code",
+                              "--session", CLAUDE_ID, "--workdir", "/w"]}
+    params.update(override)
+    return params
+
+
+class RestoreSessionTests(unittest.TestCase):
+    def setUp(self):
+        self.state = tempfile.mkdtemp()
+        os.environ["HERDR_PLUGIN_STATE_DIR"] = self.state
+        self.addCleanup(os.environ.pop, "HERDR_PLUGIN_STATE_DIR")
+
+    def store(self, params):
+        path = relay.core.session_file("term_ours")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(params))
+
+    def released(self):
+        herdr = FakeHerdr([{"pane_id": "w3:p1", "terminal_id": "term_ours"}])
+        relay.PaneFlag(herdr, "term_ours", "w1:p2", "claude").release()
+        return [(m, p) for m, p in herdr.calls if m != "pane.list"]
+
+    def test_release_re_reports_session(self):
+        self.store(stored_report())
+        calls = self.released()
+        self.assertEqual([m for m, _ in calls], ["pane.release_agent", "pane.report_agent_session"])
+        self.assertEqual(calls[1][1]["pane_id"], "w3:p1")
+        self.assertEqual(calls[1][1]["resume_argv"][2], "resume")
+
+    def test_tampered_reports_are_not_sent(self):
+        bad = [stored_report(resume_argv=["sh", "-c", "evil"]),
+               stored_report(resume_argv=["python3", "/tmp/evil/plugin/launch.py", "resume", "--harness",
+                                          "claude-code", "--session", CLAUDE_ID, "--workdir", "/w"]),
+               stored_report(source="herdr:claude"),
+               stored_report(agent_session_id="not-an-id"),
+               stored_report(agent="bash")]
+        for params in bad:
+            self.store(params)
+            self.assertEqual([m for m, _ in self.released()], ["pane.release_agent"], params)
+
+    def test_unsafe_terminal_ids(self):
+        for terminal in ("../x", "a/b", "", "x" * 200):
+            self.assertIsNone(relay.core.session_file(terminal))
+
+
+class PaneFlagTests(unittest.TestCase):
+    def test_blocks_moved_pane_not_stale_id(self):
+        herdr = FakeHerdr([{"pane_id": "w1:p2", "terminal_id": "t_other"}, {"pane_id": "w3:p1", "terminal_id": "t_ours"}])
+        relay.PaneFlag(herdr, "t_ours", "w1:p2", "claude").block("omac: network access")
+        reports = [p for m, p in herdr.calls if m == "pane.report_agent"]
+        self.assertEqual([r["pane_id"] for r in reports], ["w3:p1"])
+        self.assertEqual(reports[0]["state"], "blocked")
+        self.assertEqual(reports[0]["source"], relay.core.SOURCE)
+
+    def test_gone_terminal_flags_nothing(self):
+        herdr = FakeHerdr([{"pane_id": "w1:p2", "terminal_id": "t_other"}])
+        flag = relay.PaneFlag(herdr, "t_gone", "w1:p2", "claude")
+        flag.block("x")
+        flag.release()
+        self.assertFalse([m for m, _ in herdr.calls if m != "pane.list"])
+
+    def test_without_terminal_uses_pane_id(self):
+        herdr = FakeHerdr([])
+        relay.PaneFlag(herdr, None, "w1:p2", "claude").release()
+        self.assertEqual(herdr.calls[-1][1]["pane_id"], "w1:p2")
 
 
 if __name__ == "__main__":

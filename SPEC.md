@@ -123,6 +123,13 @@ Rules:
 - Timeouts belong to omac (60 s for network/approvals, 5 min for protected files). When omac
   kills the relay, the relay's signal handler releases the pane and closes the popup. The popup
   refuses to write an answer for a request whose relay is gone (pid check).
+- **Pane identity:** pane ids change when a pane moves to another tab or workspace (verified), so
+  the launcher records the pane's `terminal_id` (`OMAC_HERDR_TERMINAL`). The relay and the sidecar
+  resolve the current pane id from it before every herdr call and do nothing if the terminal is gone.
+- **Keeping the resume command:** herdr drops a pane's stored resume command when another source takes
+  the pane, and when the same source releases it. The relay therefore uses the sidecar's source, and
+  after releasing the pane it re-sends the sidecar's last report (stored in the plugin state dir per
+  terminal, re-validated: our source, a valid id, a resume command that is exactly our launcher).
 - Prompts are serialized per herdr server: there is one popup at a time and others queue (a lock file in the state dir).
 - The popup always shows: harness, workspace/pane label, workdir, title, text, numbered choices,
   and the default. Enter = omac's default (Deny); `q` = cancel.
@@ -186,9 +193,14 @@ Hooks:
 
 - omac keys registration, cache and "always" approvals by the **exact workdir path**, so a fresh worktree
   needs its workdir-local skills registered again. herdr-bridge is global, so it does not.
-- `worktree.created` event → **offer** (notification + action) to start an agent there. Never auto-start.
-- `doctor` popup: runs `omac doctor` and `omac list`, checks herdr-bridge registration and drift, the
-  relay location (S3), herdr version, whether the official integrations are installed, and restore settings.
+- `worktree.created` event → **offer** (a notification) to start an agent there. Never auto-start.
+  herdr creates worktrees under `~/.herdr/worktrees/<repo>/<branch>`. The path comes from the
+  invocation context (the event payload is empty).
+- `doctor` action (popup): versions (Python, herdr, omac), config, plugin location, **live sandbox probes**
+  (`omac sandbox run` in an empty temp workdir: the plugin, state dir and skill must be unwritable, no
+  `HERDR_*` env, herdr socket not connectable; this verifies S1/S3 on the user's machine), skill install
+  and registration and drift, OpenCode hook, restore settings, herdr's own integrations, and the Linux
+  no-display note.
 
 ### 4.6 Orchestration (G5, phase 3; design only)
 
@@ -288,7 +300,7 @@ notes/                   findings, upstream issue drafts
 | Q2 | Is a placeholder `DISPLAY` for omac safe on Linux (needed for skill-route approvals)? Does it leak into the sandbox (allowlist) or confuse other tools? | Test in phase 1. Alternative: an upstream omac issue for a non-GUI chooser. |
 | Q3 | ~~How to load the OpenCode hook~~ | Resolved: installed into `~/.config/opencode/plugins/` by `install-skill` (no supported alternative; see §4.3). |
 | Q4 | Reporting `working`/`idle` takes lifecycle authority from screen detection. Report only the session, or state too? | Decided: session only. No `/state` route. |
-| Q5 | Is `HERDR_PANE_ID` stable when a pane is moved between tabs/workspaces? | Test in phase 2. |
+| Q5 | ~~Is `HERDR_PANE_ID` stable across moves?~~ | Resolved: no. Resolve by `terminal_id` (§4.2). |
 | Q6 | Where do the "who spawned whom" table and the child limits live, and how are they shown to the user? | Phase 3 design. |
 
 ## 11. Phases

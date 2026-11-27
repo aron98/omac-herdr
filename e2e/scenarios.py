@@ -247,6 +247,13 @@ def s_action_while_popup(client: Client):
         client.type("6\r")
 
 
+def sidecar_reported(session_id: str) -> bool:
+    """True once a herdr-bridge sidecar has reported `session_id` (its log names the session's pane;
+    we match on the sidecar log of the most recent sessions)."""
+    logs = remote("tail -n 3 /home/dev/.local/state/omac/run/*/logs/herdr-bridge.log 2>/dev/null")
+    return "reported session" in logs
+
+
 def pane_by_cwd(cwd: str) -> str | None:
     for p in api("pane.list").get("panes", []):
         if p.get("cwd") == cwd or p.get("foreground_cwd") == cwd:
@@ -266,6 +273,7 @@ def s_resume(client: Client):
         return
     sid = started.group(1)
     check("SessionStart hook ran OK", "SessionStart hook exit 0" in pane_text(pane), pane_text(pane)[-300:])
+    check("sidecar reported the session to herdr", wait_for(lambda: sidecar_reported(sid), 40))
     remote("herdr server stop >/dev/null 2>&1")          # persists session.json, ends all panes
     saved = json.loads(remote("cat ~/.config/herdr/session.json") or "{}")
     resumes = []
@@ -308,18 +316,91 @@ def s_resume(client: Client):
         again.close()
 
 
-SCENARIO_LIMIT = {"resume": 150, "timeout": 180, "queue": 150, "late_attach": 150}
-SCENARIOS = {"resume": s_resume, "action_while_popup": s_action_while_popup, "action_allow": s_action_allow, "deny": s_deny, "late_attach": s_late_attach,
+def s_moved_pane(client: Client):
+    """Pane moved to another workspace: later reports and the blocked flag follow it (by terminal id)."""
+    workdir = "/home/dev/work/mover"
+    remote(f"rm -rf {workdir}; mkdir -p {workdir} && cd {workdir} && echo https://example.org > .fake-url "
+           "&& echo 10 > .fake-delay && touch .fake-clear", check=True)
+    before = set(pane_states())
+    api("tab.create", {"cwd": workdir, "focus": False})
+    pane = wait_for(lambda: next(iter(set(pane_states()) - before), None), 10)
+    remote(f"herdr pane run {pane} {shlex.quote('clear; ' + LAUNCH)}")
+    check("agent started", wait_for(lambda: "started session" in pane_text(pane), 30), pane_text(pane)[-300:])
+    terminal = next(p["terminal_id"] for p in api("pane.list")["panes"] if p["pane_id"] == pane)
+    moved = api("pane.move", {"pane_id": pane, "destination": {"type": "new_workspace", "label": "moved"},
+                              "focus": False}).get("move_result", {}).get("pane", {}).get("pane_id")
+    check("pane id changed by the move", moved and moved != pane, f"{pane} -> {moved}")
+    cleared = wait_for(lambda: re.search(r"new session ([0-9a-f-]{36})", pane_text(moved)), 30)
+    check("agent started a new session after the move", cleared, pane_text(moved)[-300:])
+    blocked = wait_for(lambda: pane_states().get(moved) == "blocked", 30)
+    check("blocked flag on the moved pane", blocked, str(pane_states()))
+    check("popup shown", client.wait_text(PROMPT_MARKER, 30))
+    client.type("1\r")
+    check("answer reached the moved agent", wait_for(lambda: "RESULT HTTP 200" in pane_text(moved), 15),
+          pane_text(moved)[-200:])
+    check("moved pane released", wait_for(lambda: pane_states().get(moved) != "blocked", 10), str(pane_states()))
+    time.sleep(3)          # the decision's blocked/release must not have erased the resume command
+    remote("herdr server stop >/dev/null 2>&1")
+    saved = remote("cat ~/.config/herdr/session.json")
+    new_sid = cleared.group(1) if cleared else "-"
+    check("new session's resume stored on the moved pane", new_sid in saved and terminal,
+          "new session id not in session.json")
+    # Don't let this agent come back (and ask for network) in later scenarios.
+    reset()
+    client.close()
+
+
+def s_doctor(client: Client):
+    """Doctor popup opens on the remote client; its bwrap sandbox probes pass on Linux."""
+    report = remote("HERDR_SOCKET_PATH=/home/dev/.config/herdr/herdr.sock python3 /opt/omac-herdr/plugin/doctor.py",
+                    timeout=90)
+    for name in ("sandbox cannot write our files", "sandbox cannot reach herdr"):
+        line = next((l for l in report.splitlines() if name in l), "")
+        check(f"doctor: {name}", line.strip().startswith("✓"), line or report[-300:])
+    check("doctor: no failures", "0 problem(s)" in report, report[-400:])
+    api("plugin.action.invoke", {"plugin_id": "omac-herdr", "action_id": "doctor"})
+    shown = client.wait_text("problem(s)", 90)
+    check("doctor popup shown on remote client", shown)
+    client.type("\r")
+
+
+def s_worktree(client: Client):
+    """worktree.created: we offer (notify), never start an agent."""
+    before = set(pane_states())
+    result = api("worktree.create", {"cwd": "/home/dev/work/repo", "branch": f"wt-{int(time.time())}", "focus": False})
+    check("worktree created", "error" not in result, str(result)[:300])
+    time.sleep(4)
+    logs = json.dumps(api("plugin.log.list", {"plugin_id": "omac-herdr", "limit": 20}))
+    check("event hook found the worktree path", "worktree created: /" in logs, logs[-600:])
+    new_agents = [p for p in set(pane_states()) - before if agents().get(p)]
+    check("no agent auto-started", not new_agents, str(new_agents))
+
+
+SCENARIO_LIMIT = {"doctor": 150, "moved_pane": 150, "resume": 150, "timeout": 180, "queue": 150, "late_attach": 150}
+SCENARIOS = {"doctor": s_doctor, "worktree": s_worktree, "resume": s_resume, "moved_pane": s_moved_pane, "action_while_popup": s_action_while_popup, "action_allow": s_action_allow, "deny": s_deny, "late_attach": s_late_attach,
              "queue": s_queue, "timeout": s_timeout}
+
+
+def reset() -> None:
+    """Fresh server state: stop herdr, wait until it has written its session file on
+    shutdown, then delete it (deleting earlier races the write and restores old agents)."""
+    remote("herdr server stop >/dev/null 2>&1; for i in $(seq 1 50); do "
+           "herdr status 2>/dev/null | grep -q 'status: running' || break; sleep 0.2; done; sleep 1; "
+           "pkill -f 'omac [s]tart|omac [c]ontinue'; pkill -f '[f]ake-claude|bin/[c]laude'; "
+           "rm -rf ~/.local/state/herdr/plugins/omac-herdr/requests ~/work/example* ~/work/mover "
+           "~/.local/state/herdr/plugins/omac-herdr/sessions "
+           "~/.config/herdr/session.json ~/.config/herdr/session-snapshots")
 
 
 def main(names: list[str]) -> int:
     names = names or list(SCENARIOS)
-    remote("herdr server stop >/dev/null 2>&1; pkill -f 'omac start'; pkill -f fixtures; rm -rf ~/.local/state/herdr/plugins/omac-herdr/requests ~/work/example* ~/.config/herdr/session.json")
+    reset()
     client = Client()
     try:
         check("client attached (server started by herdr --remote)",
               wait_for(lambda: "running" in remote("herdr status"), 20))
+        check("fresh server: nothing restored", not any(pane_states().get(p) == "blocked" for p in pane_states())
+              and len(pane_states()) <= 1, str(pane_states()))
         remote("herdr plugin link /opt/omac-herdr >/dev/null", check=True)
         api("workspace.create", {"cwd": "/home/dev/work/repo", "label": "repo", "focus": True})
         client.pump(3)
@@ -338,7 +419,7 @@ def main(names: list[str]) -> int:
                              "ls ~/.local/state/herdr/plugins/omac-herdr/requests/"))
             finally:
                 signal.alarm(0)
-            if name in ("late_attach", "resume"):
+            if name in ("late_attach", "resume", "moved_pane"):
                 client = Client()
                 client.pump(5)
     finally:

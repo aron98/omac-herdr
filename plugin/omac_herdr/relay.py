@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from . import core
-from .herdr import Herdr, HerdrError
+from .herdr import Herdr, HerdrError, current_pane
 
 _VALUED_ZENITY_FLAGS = {"--title", "--text", "--column", "--width", "--height", "--timeout",
                         "--ok-label", "--cancel-label", "--separator", "--window-icon", "--icon-name"}
@@ -44,6 +44,7 @@ class Request:
     labels: List[str]
     default: str
     pane: Optional[str]
+    terminal: Optional[str]
     harness: Optional[str]
     agent: str
     workdir: Optional[str]
@@ -125,20 +126,44 @@ def find_real(name: str, own_dir: Path) -> Optional[str]:
 
 # ---------------------------------------------------------------- herdr side
 class PaneFlag:
-    """Mark the agent's pane `blocked` while omac waits, release afterwards."""
+    """Mark the agent's pane `blocked` while omac waits, release afterwards.
+    The pane id is resolved from the terminal id on every call (panes can move)."""
 
-    def __init__(self, herdr: Herdr, pane: Optional[str], agent: str):
-        self.herdr, self.pane, self.agent = herdr, pane, agent
+    def __init__(self, herdr: Herdr, terminal: Optional[str], fallback_pane: Optional[str], agent: str):
+        self.herdr, self.terminal, self.fallback, self.agent = herdr, terminal, fallback_pane, agent
+
+    @property
+    def pane(self) -> Optional[str]:
+        try:
+            return current_pane(self.herdr, self.terminal, self.fallback)
+        except HerdrError:
+            return None
 
     def block(self, message: str) -> None:
-        if self.pane:
-            _quiet(self.herdr.call, "pane.report_agent", {"pane_id": self.pane, "source": core.SOURCE,
+        pane = self.pane
+        if pane:
+            _quiet(self.herdr.call, "pane.report_agent", {"pane_id": pane, "source": core.SOURCE,
                    "agent": self.agent, "state": "blocked", "message": message[:200]})
 
     def release(self) -> None:
-        if self.pane:
+        pane = self.pane
+        if pane:
             _quiet(self.herdr.call, "pane.release_agent",
-                   {"pane_id": self.pane, "source": core.SOURCE, "agent": self.agent})
+                   {"pane_id": pane, "source": core.SOURCE, "agent": self.agent})
+            self.restore_session(pane)
+
+    def restore_session(self, pane: str) -> None:
+        """Releasing the pane makes herdr forget its resume command; send the
+        sidecar's last report again (validated) so restore keeps working."""
+        path = core.session_file(self.terminal) if self.terminal else None
+        if path is None or not path.is_file():
+            return
+        try:
+            params = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return
+        if core.valid_session_report(params):
+            _quiet(self.herdr.call, "pane.report_agent_session", {**params, "pane_id": pane})
 
 
 def _quiet(fn, *args):
@@ -184,13 +209,13 @@ def relay_decision(dialog: Dialog, env=os.environ, poll: float = 0.5) -> Optiona
     kills us, and the reaper then cleans up."""
     herdr = Herdr(env.get("HERDR_SOCKET_PATH"))
     herdr.call("ping")                  # unreachable herdr: raise now -> deny at once instead of waiting out omac
-    pane = env.get("HERDR_PANE_ID")
-    flag = PaneFlag(herdr, pane, env.get("HERDR_AGENT", "unknown"))
+    flag = PaneFlag(herdr, env.get("OMAC_HERDR_TERMINAL"), env.get("HERDR_PANE_ID"), env.get("HERDR_AGENT", "unknown"))
+    pane = flag.pane
     state = core.state_dir()
     requests = state / "requests"
     requests.mkdir(mode=0o700, exist_ok=True)
     req = Request(id=uuid.uuid4().hex, title=dialog.title, text=dialog.text, labels=dialog.labels,
-                  default=dialog.default, pane=pane, harness=env.get("OMAC_HERDR_HARNESS"), agent=flag.agent,
+                  default=dialog.default, pane=pane, terminal=flag.terminal, harness=env.get("OMAC_HERDR_HARNESS"), agent=flag.agent,
                   workdir=env.get("PWD"), relay_pid=os.getpid())
     req_file = requests / f"{req.id}.json"
     write_json_atomic(req_file, asdict(req))
@@ -292,12 +317,14 @@ def observe(run_real, title: str) -> int:
         herdr = Herdr()
     except HerdrError:
         return run_real()
-    pane = os.environ.get("HERDR_PANE_ID")
-    flag = PaneFlag(herdr, pane, os.environ.get("HERDR_AGENT", "unknown"))
+    flag = PaneFlag(herdr, os.environ.get("OMAC_HERDR_TERMINAL"), os.environ.get("HERDR_PANE_ID"),
+                    os.environ.get("HERDR_AGENT", "unknown"))
+    pane = flag.pane
     requests = core.state_dir() / "requests"
     requests.mkdir(mode=0o700, exist_ok=True)
     marker = requests / f"observe-{uuid.uuid4().hex}.json"
-    write_json_atomic(marker, {"pane": pane, "agent": flag.agent, "relay_pid": os.getpid()})
+    write_json_atomic(marker, {"pane": pane, "terminal": flag.terminal, "agent": flag.agent,
+                               "relay_pid": os.getpid()})
     start_reaper(marker)                # omac SIGKILLs the dialog on timeout: reaper releases the pane
     flag.block(title)
     notify(herdr, title, f"{pane_label(herdr, pane) or 'omac'}: decision waiting")

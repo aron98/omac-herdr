@@ -23,6 +23,24 @@ title = "omac: install/update the herdr-bridge skill"
 contexts = ["workspace", "pane"]
 command = ["python3", "plugin/action.py", "install-skill"]
 
+[[actions]]
+id = "doctor"
+title = "omac: doctor (check setup and sandbox isolation)"
+contexts = ["workspace", "pane"]
+command = ["python3", "plugin/action.py", "doctor"]
+
+[[events]]
+on = "worktree.created"
+command = ["python3", "plugin/action.py", "worktree-created"]
+
+[[panes]]
+id = "doctor"
+title = "omac-herdr doctor"
+placement = "popup"
+width = "90%"
+height = "85%"
+command = ["python3", "plugin/doctor.py"]
+
 # Popup opened by the relay for each omac decision (SPEC §4.2).
 [[panes]]
 id = "ask"

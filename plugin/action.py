@@ -2,9 +2,12 @@
 
   python3 action.py start [<harness>]   open a tab/split in the focused pane's cwd and launch an agent there
   python3 action.py install-skill       install the herdr-bridge omac skill (+ OpenCode hook) and register it
+  python3 action.py doctor              open the doctor report in a popup
+  python3 action.py worktree-created    (event hook) offer to start an agent in a new worktree
 """
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
@@ -81,8 +84,48 @@ def install_skill() -> int:
     return 0
 
 
+def doctor() -> int:
+    Herdr().call("plugin.pane.open", {"plugin_id": core.PLUGIN_ID, "entrypoint": "doctor", "placement": "popup"})
+    return 0
+
+
+def worktree_path(context: dict, event: dict) -> "str | None":
+    """Find the new worktree's path in herdr's event/context JSON (shape not documented)."""
+    for blob in (event, context):
+        stack = [blob]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                for key in ("worktree_path", "path", "worktree_cwd", "cwd"):
+                    value = node.get(key)
+                    if isinstance(value, str) and os.path.isabs(value):
+                        return value
+                stack.extend(node.values())
+            elif isinstance(node, list):
+                stack.extend(node)
+    return None
+
+
+def worktree_created() -> int:
+    """Offer, never start: a new worktree is a new omac project (fresh registrations,
+    cache and approvals), and starting an agent is the user's call."""
+    def load(name):
+        try:
+            return json.loads(os.environ.get(name) or "{}")
+        except ValueError:
+            return {}
+    path = worktree_path(load("HERDR_PLUGIN_CONTEXT_JSON"), load("HERDR_PLUGIN_EVENT_JSON"))
+    print(f"omac-herdr: worktree created: {path}")
+    if path and core.relay_placement_problem(Path(path)) is None:
+        Herdr().call("notification.show", {
+            "title": "omac-herdr: new worktree",
+            "body": f"{os.path.basename(path)}: focus it and run 'omac: start …' to work there sandboxed"[:240]})
+    return 0
+
+
 def main(argv) -> int:
-    commands = {"start": lambda: start(argv[1] if len(argv) > 1 else None), "install-skill": install_skill}
+    commands = {"start": lambda: start(argv[1] if len(argv) > 1 else None), "install-skill": install_skill,
+                "doctor": doctor, "worktree-created": worktree_created}
     if not argv or argv[0] not in commands:
         print(__doc__, file=sys.stderr)
         return 2

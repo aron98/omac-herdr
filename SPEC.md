@@ -316,18 +316,31 @@ plugin/omac_herdr/frontends/  (planned, §12) TUI and Core adapters for relay/si
 | Q4 | Reporting `working`/`idle` takes lifecycle authority from screen detection. Report only the session, or state too? | Decided: session only. No `/state` route. |
 | Q5 | ~~Is `HERDR_PANE_ID` stable across moves?~~ | Resolved: no. Resolve by `terminal_id` (§4.2). |
 | Q6 | Where do the "who spawned whom" table and the child limits live, and how are they shown to the user? | Phase 3 design. In Herdr Core, the core's own `parent` links may serve. |
-| Q7 | Do Claude Code's and OpenCode's OSC 7501 reports pass through the omac sandbox unchanged? | Spike (§12.7). Claude reports natively (verified outside omac). |
-| Q8 | Does a relay child record (`id=omac`) roll up as `blocked` on tab/space without clobbering the agent's own root status? | Spike. |
-| Q9 | Request transport to the mod on **remote** machines: watched files there, or `hc label` on the agent's terminal? | Spike: labels are live, machine-aware data in `terminals()`. |
-| Q10 | Does the Herdr app ever re-run an agent's command by itself (e.g. on reboot or core loss)? The docs say a lost terminal "gets a shell…; its original command is never run again". | Verify in the spike. If true, restore can never resume unsandboxed. |
+| Q7 | Do OSC 7501 reports pass through the omac sandbox? | Claude: yes (§12.7). OpenCode: check in phase 2b. |
+| Q8 | How does the relay flag "blocked" in the app? | Resolved: override the root record, re-assert, restore (§12.4). |
+| Q9 | How does a decision reach the app? | Local: resolved (`herdr-app do mod.open`). Remote: open (label + docked mod). |
+| Q10 | Does the app re-run agents by itself? | Documented no; crash test pending (needs a throwaway core, e.g. the e2e container). |
+| Q11 | Does OpenCode report OSC 7501? If not, should the herdr-bridge hook emit it for OpenCode (through the TTY, as the relay does)? | Phase 2b. |
+| Q12 | How to dock an always-running mod for remote requests without disrupting the user's layout? | Phase 2b/4. |
 
 ## 11. Phases
 
 1. **Launch + relay** (TUI): G1, G2 (Linux relay, macOS observe), doctor, e2e harness. Done.
 2. **Bridge** (TUI): herdr-bridge skill, session/resume (G3, G4), install-skill action, worktree offer. Done; verified with Claude Code (e2e) and OpenCode v2.3.2 (macOS, manual).
-2b. **Herdr app / Core front end** (§12): spike, then shared-core refactor, mod, core adapters, doctor and e2e for Core. G6.
-3. **Orchestration**: G5 in both front ends, after omac#542 or with parents in worktrees.
-4. **Polish**: marketplace packaging (herdr plugin + Herdr mod gallery), docs, config UI.
+2b. **Herdr app / Core front end** (§12). Spike done (§12.7). To build:
+    - front-end adapter layer (`detect`, `flag_blocked`, `ask`, `report_session`): TUI keeps today's behaviour;
+    - Core relay: root-record override with re-assert and restore, request files in `~/.local/state/omac-herdr`, `herdr-app do mod.open`;
+    - `mod/omac-herdr-ask` (from the spike prototype) plus `mod/omac-herdr` (palette entries: start Claude/OpenCode; "Resume sandboxed session" for terminals that came back as shells);
+    - launcher started by `hc run --keep` with the app's space/tab labels; optional `programs.json` entries;
+    - sidecar in Core mode: store sessions by `HC_TERMINAL_ID`, no core calls;
+    - install action/script for the mods and the skill; doctor checks for Core (sockets, `HC_*`, mods dir, request dir);
+    - e2e: headless Herdr Core in the Linux container (relay, sidecar, re-assert/restore, crash → shell, Q10); manual app checklist on macOS;
+    - Q11 (OpenCode status).
+3. **Orchestration** (G5), both front ends, after omac#542 or with parents in worktrees:
+    - TUI: herdr worktree + pane + launcher, mailbox, children table in the plugin state dir;
+    - Core: `hc run --parent <agent>` through `launch.py start` (sandboxed children), `hc send`/`hc wait`/`hc read` limited to the caller's own children. The core's `parent` links replace our children table, and blocked notes already reach the parent;
+    - worktrees: both use `~/.herdr/worktrees/<repo>/<branch>`, which omac treats as linked worktrees (hooks read-only).
+4. **Polish**: herdr plugin marketplace + Herdr mod gallery packaging, docs, config UI, remote-machine decisions for Core (Q9 remote, Q12).
 
 ## 12. Herdr app + Herdr Core front end (design)
 
@@ -377,30 +390,40 @@ settable by, the sandbox).
 
 ### 12.4 Decisions / approvals (G2)
 
-The relay keeps its job (stand in for `osascript`/`zenity`, parse, fail closed). Only the UI changes:
+The relay keeps its job (stand in for `osascript`/`zenity`, parse, fail closed). Only the UI side changes.
+Verified in the spike (§12.7):
 
-1. **Flag:** the relay runs in omac's supervisor, which shares the agent's terminal. It writes an OSC 7501
-   **child record** to that terminal, `ESC ]7501;state=blocked:id=omac:kind=permission:app=omac:msg=<b64 title> ESC \`,
-   and clears it afterwards. A child record (`id=omac`) does not overwrite the agent's own root status (Q8).
-2. **Ask:** the relay writes the request file into the plugin state dir (as now), then signals the mod.
-   Options (Q9): (a) the mod watches the requests folder (`watchFolder`, local only), or (b) the relay
-   labels its terminal (`hc label $HC_TERMINAL_ID omac.request=<id>`). Labels arrive in the mod's live
-   `terminals()` data, also for remote machines, without polling.
-3. **Show:** the mod (one copy, `place: "none"`) opens a dialog overlay with the decision. It reads the
-   request **only from the host state dir** on that machine (`readTextFile(path, {on: machine})`), never from
-   labels or terminal output (S5). It shows harness, space/tab and workdir, and offers Enter = default (Deny)
-   and Esc = cancel. It also calls `notify` (with an action that focuses the agent), `playSound("blocked")`
-   and `setBadge`.
-4. **Answer:** the mod writes the answer file (local: `writeTextFile` is limited to `~/.config/herdr-app`, so it
-   uses `exec("python3", [<plugin>/plugin/answer.py, …], {on: machine})`). The relay prints the label for omac.
-5. Queueing, timeouts, the reaper and expiry work as in the TUI version: one dialog at a time, the dialog
-   closes itself when the relay is gone.
+1. **Flag the agent as blocked by overriding its root OSC 7501 record.** The app rolls up only the root
+   record: a child record (`id=omac`) is stored by the core but never shown. The relay runs in omac's
+   supervisor, which shares the agent's TTY, and writes to the terminal device (`/dev/tty`), because omac
+   captures its stdout:
+   - **Before:** read the agent's current root status (`hc get $HC_TERMINAL_ID`; the relay is host-side, so `HC_*` are in its environment).
+   - **Flag:** write `ESC ]7501;state=blocked:kind=permission:app=<agent's app>:msg=<b64 "omac: …"> ESC \`.
+   - **Hold:** re-assert it every 2 s while the decision is pending. The agent may report in between, and a `clear` from the agent wipes everything.
+   - **After:** write back the saved status, but only if the root record is still ours (compare `msg`). Otherwise leave the agent's newer report alone.
+   - **Side effect (verified):** a blocked root status makes Herdr Core send the **parent** agent a note (`<hc>t17 … is blocked (permission)`). That is useful for orchestration; a parent inside omac still cannot answer it (S1).
+2. **Ask, local machine (verified):** the relay writes the request file into `~/.local/state/omac-herdr/requests/`
+   (mode 0700, not readable from the sandbox, verified). Then it runs `herdr-app do mod.open --name omac-herdr-ask`,
+   unless that overlay is already open (`herdr-app status` → `overlays`; `mod.open` toggles). The ask mod
+   (`mod.json`: `"overlay": {"kind": "dialog"}`) reads the oldest unanswered request **from that folder**, shows it
+   (harness, workdir, text, numbered choices; Enter = default (Deny), Esc = cancel), writes `<id>.json.answer`
+   atomically and closes. When it opens with nothing left to ask, it closes itself.
+3. **Attention:** the blocked root status already drives the app's own attention: the agents list, tab/space
+   roll-up, and the app's "needs you" notification and sound. The ask mod adds `playSound("blocked")`.
+4. **Remote machines (not solved yet):** a relay on a remote machine cannot run `herdr-app` (the app runs on the
+   client). Option: the relay labels its terminal (`hc label $HC_TERMINAL_ID omac.request=<id>`), and a mod that is
+   always running (docked in the layout, e.g. a slim status strip) sees the label in `terminals()` and opens the ask
+   mod with `{on: machine}` reads and writes. In the spike an undocked mod never ran: mods only run while placed in
+   the layout, and the app did not auto-dock it into the user's `main` layout. Deferred: local first.
+5. Queueing, timeouts, the reaper and expiry work as in the TUI version. The ask mod answers the oldest pending
+   request; the relay re-opens it while its own request is pending and the overlay is closed.
 
 ### 12.5 Session and restore (G3, G4)
 
 - The core keeps agents alive across app restarts and `hc server restart`, so routine restarts need no resume.
 - After a crash or reboot the terminal keeps its address and gets **a plain shell**. The app never re-runs the
-  original command (Q10 verifies this), so it cannot resume an agent unsandboxed.
+  original command (documented in the app's AGENTS.md and `hc keep --help`; not crash-tested, because that would
+  mean killing the user's live core), so it cannot resume an agent unsandboxed.
 - The sidecar keeps storing the last session per terminal (keyed by `HC_TERMINAL_ID`). For a terminal that came
   back as a shell, the mod offers **Resume sandboxed session**. That runs our launcher (`launch.py resume …`) in
   that terminal via `hc send`, and only after the user clicks it.
@@ -413,17 +436,17 @@ Herdr Core already has parent/child terminals, `hc send` and `hc wait`. Inside o
 (S1, verified). The herdr-bridge routes of §4.6 map onto `hc run --parent <agent>` (always through
 `launch.py start`), `hc send`, `hc wait` and `hc read`, restricted to the caller's own children.
 
-### 12.7 Spike (before building)
+### 12.7 Spike results (2026-11-27, live Herdr Core 0.1.22 + app, macOS)
 
-1. Run `omac start claude-code` in a Herdr Core terminal and check that its OSC 7501 reports reach `hc get`.
-   Repeat for OpenCode (Q7).
-2. Write a 7501 child record from a host process attached to the same TTY. Check the tab/space roll-up and
-   that the agent's own root record survives (Q8).
-3. Minimal mod: a palette entry plus a dialog fed by a request file. Try both transports, locally and with a
-   remote machine (Q9).
-4. Kill the core or the terminal process the way a crash would. Confirm the terminal comes back as a shell, not
-   re-run (Q10).
-5. Doctor probes for Core: `HC_*` env, both sockets, and `~/.config/herdr-app/mods` writability from the sandbox.
+| Q | Result |
+|---|---|
+| Q7 | ✅ Claude Code under `omac start claude-code` reports OSC 7501 natively; the core showed `blocked/permission "trust this folder"`, then `idle`. No `HC_*` needed. (OpenCode: not yet checked.) |
+| Q8 | ❌ Child records (`id=omac`) are stored under `records` but **not** rolled up by the app. ✅ Overriding the root record to `blocked` and restoring it works (app showed `blocked` → `idle`). An agent's `clear` wipes child records too. |
+| Q9 | ✅ Local: relay → request file → `herdr-app do mod.open` → dialog mod reads the state dir → user clicked → `Allow once` in the answer file. ❌ An undocked watcher mod never runs. Remote: deferred (§12.4 step 4). |
+| Q10 | 📄 Documented: lost terminals get a shell and are never re-run. Not crash-tested. |
+| S1/S3 | ✅ Sandbox: no `HC_*`, neither socket connectable, `~/.config/herdr-app` (incl. `mods/`) not writable, `~/.local/state/omac-herdr/requests` not readable. |
+
+The prototype ask mod is kept in `spike-mod/omac-herdr-ask/`.
 
 ### 12.8 Testing
 

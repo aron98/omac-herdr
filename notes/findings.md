@@ -79,6 +79,15 @@ V = verified by running it, C = read in code/docs, I = inference.
 - V (macOS): from inside `omac sandbox run`, no `HC_*` env, and neither `~/.local/state/herdr-core/default/default.sock` nor `~/.config/herdr-app/herdr-app.sock` is connectable.
 - C: sub-agents: `hc run` records `parent`; `hc send`, `hc wait --children`. Terminals are addressed as `t7` / `machine/t7`; `HC_TERMINAL_ID` is the terminal's own address.
 
+### Spike (live Core 0.1.22 + app, macOS)
+- V: Claude Code under `omac start claude-code` reports OSC 7501 through the sandbox (`blocked/permission "trust this folder"`, later `idle`).
+- V: a child record (`id=omac`) lands in `hc get` → `records`, but the app shows only the root record. Overriding the root record to `blocked` shows in the app; writing the old status back restores it. An agent's status clear dropped the child record as well.
+- V: a blocked root status makes the core send the parent terminal a note (`<hc>t17 … is blocked (permission)`).
+- V: the relay can't print to stdout (omac captures it); writing to the terminal device works (tested from outside via `/dev/ttysNNN`).
+- V: `herdr-app do mod.open --name <mod>` opens a dialog mod (`mod.json` `overlay.kind=dialog`); the mod read the request from `~/.local/state/omac-herdr/requests`, the user clicked, and the answer file contained `Allow once`. `mod.open` toggles and takes no props.
+- V: a mod with `place: bottom` added to `mods/` was not docked into the user's existing `main` layout, so it never ran.
+- V: from the sandbox, `~/.config/herdr-app` (incl. `mods/`) isn't writable and `~/.local/state/omac-herdr/requests` isn't readable.
+
 ## Claude / OpenCode hooks
 - C: claude `--settings <file-or-json>` loads extra settings (so hooks don't need to be written to `~/.claude`). omac passes args after `--` to the harness.
 - C: herdr's official claude hook no-ops without `HERDR_ENV`/`HERDR_SOCKET_PATH`/`HERDR_PANE_ID` (all stripped in the sandbox).

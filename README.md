@@ -20,6 +20,9 @@ inside herdr, also when you're attached over SSH.
 
 ## Supported
 
+- herdr front ends: the **herdr TUI** (`herdr`, this plugin). Support for the **Herdr app + Herdr Core**
+  (`Herdr.app`, `hc`) as a Herdr mod is designed ([SPEC §12](SPEC.md#12-herdr-app--herdr-core-front-end-design))
+  but not built yet. Until then you can run the TUI inside a Herdr Core terminal.
 - Harnesses: **Claude Code** (`claude-code`) and **OpenCode** (`opencode`)
 - Platforms: Linux and macOS (herdr ≥ 0.9.5, omac ≥ 0.14)
 - Approvals: Linux uses relay mode (herdr popups, works over SSH). macOS uses observe mode

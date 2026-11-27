@@ -68,6 +68,17 @@ V = verified by running it, C = read in code/docs, I = inference.
 - V: `worktree.created` gives the new worktree's path via the plugin context; herdr puts worktrees in `~/.herdr/worktrees/<repo>/<branch>`.
 - V (macOS + Linux): the doctor's live probes (`omac sandbox run` in an empty temp dir) confirm the plugin, state dir and skill dir are unwritable from the sandbox, with no `HERDR_*` env and no socket access.
 
+- V (macOS, OpenCode v2.3.2): after the v1/v2 hook fix, OpenCode's session was reported and herdr restored the pane through `launch.py resume --harness opencode` (manual test).
+- V: the first OpenCode hook never fired: v2 calls `setup(ctx)` and streams events via `ctx.event.subscribe()`. The v2 runtime's event shape is `{type, data: {sessionID, …}}`, while the SDK types say `properties.info`. omac may expose a global skill as `OMAC_G_<MOUNT>_BASE`.
+
+## Herdr app + Herdr Core (`hc` 0.1.22)
+- C: a separate product from the herdr TUI. `herdr-core` runs every terminal (they survive app restarts and `hc server restart`); `Herdr.app` is a client. A lost terminal (crash, reboot) "gets a shell in its last folder, with the same address; its original command is never run again".
+- C: extension point = **mods**: JavaScript (gpui-kit, native UI) in `~/.config/herdr-app/mods/<name>/` (`main.js`, `mod.json`). Trusted code: `exec` (also `{on: machine}`), `hc(args)`, `fetch`, `readTextFile`, `watchFolder` (local), dialogs/popups (`openOverlay`), `notify` with click actions, `setBadge`, palette entries, live `agents()`/`terminals()`/`spaces()`. Docs: `~/.config/herdr-app/AGENTS.md`, types in `herdr.d.ts`.
+- C: agent status comes **only** from OSC 7501 reports (`ESC ]7501;state=…:id=…:kind=…:progress=…:app=…:title=<b64>:msg=<b64> ESC \`, herdr-core `src/status.rs`). The core does not guess from screen text. Records are keyed by `id`; the root record is the program's status.
+- V: Claude Code reports OSC 7501 natively (`hc get` → `reported: true`, no hooks in `~/.claude`).
+- V (macOS): from inside `omac sandbox run`, no `HC_*` env, and neither `~/.local/state/herdr-core/default/default.sock` nor `~/.config/herdr-app/herdr-app.sock` is connectable.
+- C: sub-agents: `hc run` records `parent`; `hc send`, `hc wait --children`. Terminals are addressed as `t7` / `machine/t7`; `HC_TERMINAL_ID` is the terminal's own address.
+
 ## Claude / OpenCode hooks
 - C: claude `--settings <file-or-json>` loads extra settings (so hooks don't need to be written to `~/.claude`). omac passes args after `--` to the harness.
 - C: herdr's official claude hook no-ops without `HERDR_ENV`/`HERDR_SOCKET_PATH`/`HERDR_PANE_ID` (all stripped in the sandbox).

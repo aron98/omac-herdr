@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
 
-from omac_herdr import core                    # noqa: E402
+from omac_herdr import core, install           # noqa: E402
 from omac_herdr.herdr import Herdr, HerdrError  # noqa: E402
 
 
@@ -62,17 +62,7 @@ def install_skill() -> int:
     install the OpenCode hook, then run `omac register` visibly in a new tab: the
     user sees exactly what omac registers and answers any prompt themselves."""
     herdr = Herdr()
-    source = core.plugin_root() / "skill" / core.SKILL_NAME
-    target = core.skill_dir()
-    if target.exists():
-        shutil.rmtree(target)
-    shutil.copytree(source, target)
-    notes = [f"skill copied to {target}"]
-    opencode_plugins = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "opencode" / "plugins"
-    if shutil.which("opencode") or opencode_plugins.parent.is_dir():
-        opencode_plugins.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source / "hooks" / "opencode-herdr-bridge.js", opencode_plugins / "omac-herdr-bridge.js")
-        notes.append(f"OpenCode hook installed in {opencode_plugins}")
+    notes = install.install_skill()
     params = {"cwd": str(Path.home()), "focus": not core.decision_pending(), "label": "omac register"}
     if os.environ.get("HERDR_WORKSPACE_ID"):
         params["workspace_id"] = os.environ["HERDR_WORKSPACE_ID"]

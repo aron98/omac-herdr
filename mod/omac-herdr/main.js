@@ -1,0 +1,112 @@
+// omac-herdr: answer one omac sandbox decision (SPEC §12.4).
+//
+// Opened by the omac-herdr relay with `herdr-app do mod.open --name omac-herdr`.
+// Shows the OLDEST unanswered request from the host state dir and writes the answer
+// file the relay waits for. Requests are read only from that dir (not readable from
+// the sandbox), never from terminal output, labels or anything an agent can print.
+// @STATE_DIR@ is filled in by the installer (plugin/install_core.py).
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { props, closeOverlay, exec, theme, checking, playSound } from "herdr";
+import * as fs from "fs/promises";
+
+const DIR = "@STATE_DIR@/requests";
+const NAME = /^[0-9a-f]{32}\.json$/;
+
+function valid(req) {
+  return req && req.frontend === "core" && typeof req.title === "string" && Array.isArray(req.labels)
+    && req.labels.length > 0 && req.labels.length <= 20 && req.labels.every((l) => typeof l === "string")
+    && typeof req.created === "number";
+}
+
+async function oldestPending() {
+  let names = [];
+  try { names = (await fs.readdir(DIR)).filter((n) => NAME.test(n)); } catch { return null; }
+  const pending = [];
+  for (const n of names) {
+    if (await fs.exists(`${DIR}/${n}.answer`)) continue;              // answered, relay not done yet
+    try {
+      const req = JSON.parse(await fs.readFile(`${DIR}/${n}`, "utf8"));
+      if (valid(req)) pending.push({ id: n.slice(0, 32), req });
+    } catch { /* being written or gone */ }
+  }
+  pending.sort((a, b) => a.req.created - b.req.created);
+  return pending[0] ?? null;
+}
+
+export default class Ask extends View {
+  init(_props, cx) {
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+    this.item = null;
+    this.loaded = false;
+    if (checking()) return;
+    this.next(cx);
+    // A request disappears when its relay finishes or omac times out (the relay/reaper delete it).
+    // Never leave a stale dialog open: the relay only opens the dialog when none is showing.
+    cx.timer.every(1000, (cx) => {
+      if (!this.item || this.busy) return;
+      const id = this.item.id;
+      cx.spawn(async (cx) => {
+        if (!(await fs.exists(`${DIR}/${id}.json`))) this.next(cx);
+      });
+    });
+  }
+
+  // Show the oldest pending request, or close when nothing is left.
+  next(cx) {
+    cx.spawn(async (cx) => {
+      const previous = this.item?.id;
+      this.item = await oldestPending();
+      this.loaded = true;
+      if (!this.item) { closeOverlay(props().overlay); return; }
+      if (this.item.id !== previous) playSound("blocked");
+      cx.notify();
+    });
+  }
+
+  answer(label, cx) {
+    if (!this.item || this.busy) return;
+    const id = this.item.id;
+    this.busy = true;
+    cx.spawn(async (cx) => {
+      if (await fs.exists(`${DIR}/${id}.json`)) {     // expired meanwhile: write nothing
+        // Atomic: the relay must never read a half-written answer. (Mods may only write under
+        // ~/.config/herdr-app, so the answer goes through `exec`.)
+        const r = await exec("sh", ["-c", 'printf %s "$1" > "$2.tmp" && mv "$2.tmp" "$2"', "sh", label,
+                                    `${DIR}/${id}.json.answer`]);
+        if (r.code !== 0) console.log(`omac-herdr: could not write answer: ${r.stderr}`);
+      }
+      this.busy = false;
+      this.next(cx);
+    });
+  }
+
+  render(cx) {
+    const t = theme();
+    const req = this.item?.req;
+    const labels = req?.labels ?? [];
+    const where = req ? [req.harness, req.workdir].filter(Boolean).join(" · ") : "";
+    return v_flex().id("omac-ask").track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        if (!req) return;
+        if (e.key === "enter") this.answer(req.default ?? "", cx);
+        else if (e.key === "escape") this.answer("", cx);
+        else if (/^[1-9]$/.test(e.key) && labels[Number(e.key) - 1]) this.answer(labels[Number(e.key) - 1], cx);
+        else return;
+        cx.stop_propagation();
+      })
+      .size_full().min_h(0).p(16).gap(10).rounded(8).bg(t.popover).text_size(13)
+      .child(h_flex().items_center()
+        .child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground)
+          .child(req?.title ?? (this.loaded ? "omac: no decision waiting" : "omac")))
+        .child(div().text_size(11).text_color(t.dim).child("omac sandbox")))
+      .child(div().text_color(t.dim).child(where))
+      .child(div().flex_1().min_h(0).overflow_y_scrollbar().text_color(t.muted).child(req?.text ?? ""))
+      .child(v_flex().gap(2).children(labels.map((l, i) =>
+        h_flex().id(`o${i}`).px(8).py(4).rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
+          .text_color(l === req.default ? t.foreground : t.muted).on_click((_e, cx) => this.answer(l, cx))
+          .child(`${i + 1}) ${l}${l === req.default ? "   (default)" : ""}`))))
+      .child(div().text_size(11).text_color(t.dim).child("1-9 or click · Enter = default (deny) · Esc = cancel (deny)"));
+  }
+}

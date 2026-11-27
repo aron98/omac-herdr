@@ -1,0 +1,326 @@
+"""Front ends: the herdr TUI and Herdr Core + the Herdr app (SPEC §12.2).
+
+The relay's generic flow (parse, request file, reaper, wait, fail closed) lives in
+relay.py. Everything that talks to a particular herdr lives here, behind one
+interface:
+
+  check()                 raise if this front end can't show decisions at all
+  flag(request) -> Flag   mark the agent as waiting on omac (block/tick/release)
+  notify(title, body)     best-effort attention
+  ask_lock()              path of the lock that serializes opening the UI
+  hold_lock_while_waiting whether the lock is held for the whole wait (TUI popups are
+                          modal, so yes) or only around opening the UI (the Core ask mod
+                          answers the oldest pending request itself)
+  ensure_ask(req_file)    make sure the decision UI is showing; True once shown
+  reap(request)           undo the flag after omac killed the relay
+
+Detection (`detect`) prefers the innermost multiplexer: the herdr TUI running in
+a Herdr Core terminal has both environments, and the TUI owns the pane.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Dict, Mapping, Optional
+
+from . import core
+from .herdr import Herdr, HerdrError, current_pane
+
+TUI, CORE = "tui", "core"
+ASK_MOD = "omac-herdr"   # the Herdr app mod: palette entries + decision dialog
+
+
+def detect(env: Mapping[str, str]) -> Optional[str]:
+    explicit = env.get("OMAC_HERDR_FRONTEND")
+    if explicit in (TUI, CORE):
+        return explicit
+    if explicit == "none":
+        return None
+    if env.get("HERDR_SOCKET_PATH"):
+        return TUI
+    if env.get("HC_TERMINAL_ID"):
+        return CORE
+    return None
+
+
+def for_env(env: Mapping[str, str]):
+    kind = detect(env)
+    if kind == TUI:
+        return Tui(env)
+    if kind == CORE:
+        return Core(env)
+    return None
+
+
+def _log(message: str) -> None:
+    print(f"omac-herdr relay: {message}", file=sys.stderr)
+
+
+# ================================================================ herdr TUI
+class Tui:
+    kind = TUI
+    hold_lock_while_waiting = True
+
+    def __init__(self, env: Mapping[str, str]):
+        self.env = env
+        self.herdr = Herdr(env.get("HERDR_SOCKET_PATH"))
+        self.opened = False
+
+    def state_dir(self) -> Path:
+        return core.state_dir()
+
+    def check(self) -> None:
+        self.herdr.call("ping")     # unreachable herdr: deny at once instead of waiting out omac
+
+    def flag(self, request: Optional[dict] = None) -> "TuiFlag":
+        return TuiFlag(self.herdr, self.env.get("OMAC_HERDR_TERMINAL"), self.env.get("HERDR_PANE_ID"),
+                       self.env.get("HERDR_AGENT", "unknown"))
+
+    def request_fields(self, flag: "TuiFlag") -> Dict[str, object]:
+        return {"pane": flag.pane, "terminal": flag.terminal, "agent": flag.agent}
+
+    def notify(self, title: str, body: str) -> None:
+        _quiet(self.herdr.call, "notification.show", {"title": title[:80], "body": body[:240], "sound": "request"})
+
+    def label(self, flag: "TuiFlag") -> str:
+        pane = flag.pane
+        if not pane:
+            return ""
+        try:
+            info = self.herdr.call("pane.get", {"pane_id": pane}).get("pane", {})
+            ws = self.herdr.call("workspace.get", {"workspace_id": info.get("workspace_id", "")}).get("workspace", {})
+            return f"{ws.get('label') or info.get('workspace_id', '?')} · {pane}"
+        except HerdrError:
+            return pane
+
+    def ensure_ask(self, req_file: Path) -> bool:
+        """Open the herdr popup once. Raises HerdrError('unreachable') if herdr is gone."""
+        if self.opened:
+            return True
+        try:
+            self.herdr.call("plugin.pane.open", {"plugin_id": core.PLUGIN_ID, "entrypoint": "ask",
+                                                 "placement": "popup", "env": {"OMAC_HERDR_REQUEST": str(req_file)}})
+            self.opened = True
+        except HerdrError as exc:
+            if exc.code == "unreachable":
+                raise
+            if exc.code != "ui_busy":
+                _log(f"popup failed: {exc}")
+        return self.opened
+
+    @staticmethod
+    def reap(request: dict) -> None:
+        TuiFlag(Herdr(), request.get("terminal"), request.get("pane"), request.get("agent") or "unknown").release()
+
+
+class TuiFlag:
+    """Mark the agent's pane `blocked` while omac waits, release afterwards.
+    The pane id is resolved from the terminal id on every call (panes can move)."""
+
+    def __init__(self, herdr: Herdr, terminal: Optional[str], fallback_pane: Optional[str], agent: str):
+        self.herdr, self.terminal, self.fallback, self.agent = herdr, terminal, fallback_pane, agent
+
+    @property
+    def pane(self) -> Optional[str]:
+        try:
+            return current_pane(self.herdr, self.terminal, self.fallback)
+        except HerdrError:
+            return None
+
+    def block(self, message: str) -> None:
+        pane = self.pane
+        if pane:
+            _quiet(self.herdr.call, "pane.report_agent", {"pane_id": pane, "source": core.SOURCE,
+                   "agent": self.agent, "state": "blocked", "message": message[:200]})
+
+    def tick(self) -> None:
+        pass
+
+    def release(self) -> None:
+        pane = self.pane
+        if pane:
+            _quiet(self.herdr.call, "pane.release_agent",
+                   {"pane_id": pane, "source": core.SOURCE, "agent": self.agent})
+            self.restore_session(pane)
+
+    def restore_session(self, pane: str) -> None:
+        """Releasing the pane makes herdr forget its resume command; send the
+        sidecar's last report again (validated) so restore keeps working."""
+        path = core.session_file(self.terminal) if self.terminal else None
+        if path is None or not path.is_file():
+            return
+        try:
+            params = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return
+        if core.valid_session_report(params):
+            _quiet(self.herdr.call, "pane.report_agent_session", {**params, "pane_id": pane})
+
+
+def _quiet(fn, *args):
+    try:
+        return fn(*args)
+    except HerdrError as exc:
+        _log(str(exc))
+        return None
+
+
+# ================================================================ Herdr Core + app
+def osc7501(status: Optional[dict]) -> str:
+    """Encode a root OSC 7501 record (herdr-core status.rs). None clears the root."""
+    if not status:
+        return "\x1b]7501;state=clear\x1b\\"
+    fields = [f"state={status.get('state') or 'idle'}"]
+    for key in ("kind", "app"):
+        value = str(status.get(key) or "")
+        if value and all(c.isalnum() or c in "-_." for c in value):
+            fields.append(f"{key}={value}")
+    if status.get("progress") is not None:
+        fields.append(f"progress={int(status['progress'])}")
+    for key in ("title", "msg"):
+        if status.get(key):
+            fields.append(f"{key}={base64.b64encode(str(status[key]).encode()).decode()}")
+    return "\x1b]7501;" + ":".join(fields) + "\x1b\\"
+
+
+class Core:
+    kind = CORE
+    hold_lock_while_waiting = False
+    RETRY_SECONDS = 1.5
+
+    def __init__(self, env: Mapping[str, str]):
+        self.env = env
+        self.terminal = env.get("HC_TERMINAL_ID")
+        self.hc = shutil.which("hc", path=env.get("PATH"))
+        self.app = shutil.which("herdr-app", path=env.get("PATH"))
+        self.last_open = 0.0
+
+    def state_dir(self) -> Path:
+        return core.core_state_dir()
+
+    def check(self) -> None:
+        if not self.terminal or not self.hc:
+            raise RuntimeError("not inside a Herdr Core terminal (no HC_TERMINAL_ID or hc)")
+        if not self.app:
+            # Decisions are shown by the Herdr app on this machine. Remote machines are not supported yet.
+            raise RuntimeError("herdr-app not found on this machine: cannot show decisions here")
+
+    def flag(self, request: Optional[dict] = None) -> "CoreFlag":
+        return CoreFlag(self.hc, self.terminal, tty_path())
+
+    def request_fields(self, flag: "CoreFlag") -> Dict[str, object]:
+        return {"terminal": self.terminal, "tty": flag.tty, "saved": flag.saved, "ours": flag.ours}
+
+    def notify(self, title: str, body: str) -> None:
+        pass  # the blocked status drives the app's own attention; the ask mod plays the sound
+
+    def label(self, flag: "CoreFlag") -> str:
+        return self.terminal or ""
+
+    def overlay_open(self) -> bool:
+        out = run([self.app, "status"], timeout=5)
+        try:
+            return ASK_MOD in (json.loads(out or "{}").get("overlays") or [])
+        except ValueError:
+            return False
+
+    def ensure_ask(self, req_file: Path) -> bool:
+        """Open the ask mod unless it is showing. mod.open toggles, so check first
+        (callers hold ask_lock so two relays can't toggle it shut)."""
+        if self.overlay_open():
+            return True
+        if time.time() - self.last_open < self.RETRY_SECONDS:
+            return False
+        self.last_open = time.time()
+        run([self.app, "do", "mod.open", "--name", ASK_MOD], timeout=5)
+        return self.overlay_open()
+
+    @staticmethod
+    def reap(request: dict) -> None:
+        hc = shutil.which("hc")
+        if hc and request.get("terminal"):
+            CoreFlag(hc, request["terminal"], request.get("tty"), saved=request.get("saved"),
+                     ours=request.get("ours")).release()
+
+
+def tty_path() -> Optional[str]:
+    """The controlling terminal shared with the agent (omac captures our stdout)."""
+    try:
+        fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+        try:
+            return os.ttyname(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        return None
+
+
+def run(argv, timeout: float = 5) -> str:
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+class CoreFlag:
+    """Show `blocked` in the Herdr app by overriding the agent's root OSC 7501 record
+    (the app ignores child records, verified), re-asserting it while the decision is
+    pending (the agent may report in between), and restoring the agent's previous
+    status afterwards if the record is still ours."""
+
+    REASSERT_SECONDS = 2.0
+
+    def __init__(self, hc: str, terminal: str, tty: Optional[str], saved: Optional[dict] = None,
+                 ours: Optional[str] = None):
+        self.hc, self.terminal, self.tty = hc, terminal, tty
+        self.saved, self.ours = saved, ours
+        self.last = 0.0
+
+    def status(self) -> Optional[dict]:
+        out = run([self.hc, "get", self.terminal, "--json"], timeout=5)
+        try:
+            return json.loads(out).get("status") if out else None
+        except ValueError:
+            return None
+
+    def write(self, status: Optional[dict]) -> None:
+        if not self.tty:
+            return
+        try:
+            with open(self.tty, "w") as tty:
+                tty.write(osc7501(status))
+        except OSError as exc:
+            _log(f"cannot write status to {self.tty}: {exc}")
+
+    def blocked_record(self) -> dict:
+        app = (self.saved or {}).get("app") or "omac"
+        return {"state": "blocked", "kind": "permission", "app": app, "msg": self.ours}
+
+    def block(self, message: str) -> None:
+        self.ours = (message if message.startswith("omac") else f"omac: {message}")[:200]
+        current = self.status()
+        # Never save one of our own records as "the agent's status" (e.g. a leftover).
+        self.saved = None if str((current or {}).get("msg", "")).startswith("omac") else current
+        self.write(self.blocked_record())
+        self.last = time.time()
+
+    def tick(self) -> None:
+        if time.time() - self.last < self.REASSERT_SECONDS:
+            return
+        self.last = time.time()
+        current = self.status() or {}
+        if current.get("state") != "blocked" or current.get("msg") != self.ours:
+            self.write(self.blocked_record())
+
+    def release(self) -> None:
+        if not self.ours:
+            return
+        current = self.status() or {}
+        if current.get("msg") == self.ours:        # still ours: put the agent's status back
+            self.write(self.saved)

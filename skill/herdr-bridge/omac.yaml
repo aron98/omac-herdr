@@ -18,6 +18,8 @@ sidecar:
     - OMAC_HERDR_LAUNCHER
     - OMAC_HERDR_TERMINAL
     - OMAC_HERDR_STATE_DIR
+    - OMAC_HERDR_FRONTEND
+    - HC_TERMINAL_ID
   limits:
     max_body_bytes: 8192
   # Both routes only describe the agent's own pane, so they run without asking.

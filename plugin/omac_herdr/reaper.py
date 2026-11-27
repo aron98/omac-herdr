@@ -9,8 +9,9 @@ import sys
 import time
 from pathlib import Path
 
-from .herdr import Herdr, HerdrError
-from .relay import PaneFlag, answer_path, pid_alive
+from . import frontends
+from .herdr import HerdrError
+from .relay import answer_path, pid_alive
 
 MAX_WAIT_SECONDS = 15 * 60          # omac's longest dialog timeout is 5 minutes
 
@@ -24,8 +25,8 @@ def main(argv) -> int:
         return 0
     try:
         request = json.loads(req_file.read_text())
-        PaneFlag(Herdr(), request.get("terminal"), request.get("pane"), request.get("agent") or "unknown").release()
-    except (OSError, ValueError, HerdrError):
+        (frontends.Core if request.get("frontend") == frontends.CORE else frontends.Tui).reap(request)
+    except (OSError, ValueError, HerdrError, RuntimeError):
         pass
     for path in (req_file, answer_path(req_file)):
         try:

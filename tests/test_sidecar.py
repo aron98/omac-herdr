@@ -1,4 +1,6 @@
+import _isolate  # noqa: F401  (must come first: strips HC_/HERDR_/OMAC_ env)
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -90,6 +92,35 @@ class SessionReportTests(unittest.TestCase):
     def test_workdir_with_quote_means_no_resume(self):
         _, _, params = sidecar.session_report(env(OMAC_WORKDIR="/home/dev/it's"), {"session_id": CLAUDE_ID})
         self.assertNotIn("resume_argv", params)
+
+
+class CoreModeTests(unittest.TestCase):
+    def env(self, **extra):
+        base = {"OMAC_HERDR_FRONTEND": "core", "HC_TERMINAL_ID": "t12", "OMAC_HERDR_HARNESS": "claude-code",
+                "OMAC_WORKDIR": "/home/dev/repo"}
+        base.update(extra)
+        return {k: v for k, v in base.items() if v is not None}
+
+    def test_stores_validated_record_only(self):
+        status, _, record = sidecar.core_record(self.env(), {"session_id": CLAUDE_ID, "terminal": "t1",
+                                                             "workdir": "/evil", "harness": "opencode"})
+        self.assertEqual(status, 202)
+        self.assertEqual(record, {"harness": "claude-code", "session_id": CLAUDE_ID, "workdir": "/home/dev/repo",
+                                  "terminal": "t12"})
+
+    def test_rejects(self):
+        self.assertEqual(sidecar.core_record(self.env(), {"session_id": "nope"})[0], 400)
+        self.assertEqual(sidecar.core_record(self.env(HC_TERMINAL_ID="../x"), {"session_id": CLAUDE_ID})[0], 204)
+        self.assertEqual(sidecar.core_record(self.env(HC_TERMINAL_ID=None), {"session_id": CLAUDE_ID})[0], 204)
+
+    def test_store_writes_private_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self.env(OMAC_HERDR_STATE_DIR=tmp)
+            _, _, record = sidecar.core_record(env, {"session_id": CLAUDE_ID})
+            self.assertTrue(sidecar.store_core_record(env, record))
+            path = Path(tmp) / "sessions" / "core-t12.json"
+            self.assertEqual(json.loads(path.read_text())["session_id"], CLAUDE_ID)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
 
 class RetryTests(unittest.TestCase):

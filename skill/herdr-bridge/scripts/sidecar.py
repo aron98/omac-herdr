@@ -72,6 +72,44 @@ def harness_for(env, body: dict) -> Optional[str]:
     return claimed if claimed in HARNESSES else None
 
 
+def core_record(env, body: dict) -> "tuple[int, dict, Optional[dict]]":
+    """Herdr Core mode: validate and return the record to store. No core calls at all:
+    status comes from the agent's own OSC 7501 output, and resume is offered by the mod."""
+    terminal = env.get("HC_TERMINAL_ID", "")
+    harness = harness_for(env, body)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", terminal):
+        return 204, {}, None
+    if harness is None:
+        return 400, {"error": "unknown harness"}, None
+    session_id = body.get("session_id")
+    if not valid_session_id(harness, session_id):
+        return 400, {"error": f"invalid {harness} session id"}, None
+    workdir = env.get("OMAC_WORKDIR", "")
+    if not os.path.isabs(workdir):
+        return 204, {}, None
+    return 202, {"stored": True}, {"harness": harness, "session_id": session_id, "workdir": workdir,
+                                    "terminal": terminal}
+
+
+def store_core_record(env, record: dict) -> bool:
+    import time
+    state = env.get("OMAC_HERDR_STATE_DIR", "")
+    if not os.path.isabs(state):
+        return False
+    try:
+        folder = os.path.join(state, "sessions")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        path = os.path.join(folder, f"core-{record['terminal']}.json")
+        tmp = path + ".tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
+            json.dump({**record, "updated": time.time()}, fh)
+        os.replace(tmp, path)
+        return True
+    except OSError as exc:
+        log(f"could not store session: {exc}")
+        return False
+
+
 def session_report(env, body: dict) -> "tuple[int, dict, Optional[dict]]":
     """Return (status, response, herdr params or None). Pure, for testing."""
     if not env.get("HERDR_SOCKET_PATH") or not env.get("HERDR_PANE_ID"):
@@ -211,6 +249,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, {"error": "invalid JSON"})
         if not isinstance(body, dict):
             return self.reply(400, {"error": "expected a JSON object"})
+        if os.environ.get("OMAC_HERDR_FRONTEND") == "core":
+            status, response, record = core_record(os.environ, body)
+            if record is not None and not store_core_record(os.environ, record):
+                status, response = 500, {"error": "could not store"}
+            return self.reply(status, response)
         status, response, params = session_report(os.environ, body)
         if params is not None:
             with Handler.lock:

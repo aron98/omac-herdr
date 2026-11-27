@@ -102,6 +102,14 @@ def decision_pending() -> bool:
                                      for p in requests.iterdir())
 
 
+def core_state_dir() -> Path:
+    """State for the Herdr Core front end (requests, sessions). Not a herdr plugin dir:
+    Herdr Core has no plugins. Must stay unreadable from the sandbox (verified)."""
+    path = _xdg("XDG_STATE_HOME", ".local/state") / "omac-herdr"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
 def session_file(terminal: str) -> Optional[Path]:
     """Last session report for a terminal, written by the herdr-bridge sidecar into the
     plugin state dir (not writable from the sandbox). None for an unsafe terminal id."""
@@ -194,9 +202,13 @@ def validate_omac_args(args: object) -> List[str]:
     return out
 
 
-def effective_relay_mode(mode: str, platform: str = sys.platform) -> str:
+def effective_relay_mode(mode: str, platform: str = sys.platform, frontend: Optional[str] = None) -> str:
+    """auto: Herdr Core shows decisions in the app on both platforms; the herdr TUI relays on
+    Linux and observes native dialogs on macOS (no AppleScript parsing needed there)."""
     if mode != "auto":
         return mode
+    if frontend == "core":
+        return "relay"
     return "observe" if platform == "darwin" else "relay"
 
 
@@ -256,7 +268,7 @@ def launch_env(base: Mapping[str, str], harness: str, relay_mode: str,
     env["HERDR_AGENT"] = agent_label(harness)        # detection hint, read from the omac process environ
     env["OMAC_HERDR_HARNESS"] = harness              # for the herdr-bridge sidecar (env_passthrough)
     env["OMAC_HERDR_LAUNCHER"] = str(launcher_path())  # sidecar builds resume commands with it
-    env["OMAC_HERDR_STATE_DIR"] = str(state_dir())     # sidecar stores its last report there
+    env["OMAC_HERDR_STATE_DIR"] = str(state_dir())     # sidecar stores its last report there (TUI)
     if relay_mode != "native":
         relay = relay or relay_dir()
         parts = [p for p in env.get("PATH", "").split(os.pathsep) if p and Path(p) != relay]

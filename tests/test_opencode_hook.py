@@ -1,3 +1,4 @@
+import _isolate  # noqa: F401  (must come first: strips HC_/HERDR_/OMAC_ env)
 import shutil
 import subprocess
 import unittest

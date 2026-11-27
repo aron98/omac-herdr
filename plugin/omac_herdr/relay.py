@@ -21,7 +21,9 @@ from pathlib import Path
 from typing import List, Optional
 
 from . import core
-from .herdr import Herdr, HerdrError, current_pane
+from . import frontends
+from .frontends import TuiFlag
+from .herdr import Herdr, HerdrError
 
 _VALUED_ZENITY_FLAGS = {"--title", "--text", "--column", "--width", "--height", "--timeout",
                         "--ok-label", "--cancel-label", "--separator", "--window-icon", "--icon-name"}
@@ -113,6 +115,56 @@ def osascript_choice_title(argv: List[str]) -> Optional[str]:
     return None
 
 
+_AS_STRING = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
+
+
+def _as_unquote(body: str) -> Optional[str]:
+    """Undo omac's appleScriptString escaping (\\, \", \n); reject anything else."""
+    out, i = [], 0
+    while i < len(body):
+        c = body[i]
+        if c == "\\":
+            if i + 1 >= len(body) or body[i + 1] not in '\\"n':
+                return None
+            out.append("\n" if body[i + 1] == "n" else body[i + 1])
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def parse_osascript(argv: List[str]) -> Optional[Dialog]:
+    """Strictly parse omac's `choose from list` script (internal/netprompt). The shape is:
+      choose from list {S, S, …} with title S with prompt S default items {S}
+        OK button name "Select" cancel button name "Cancel"
+    Anything else returns None, and the caller falls back to the native dialog."""
+    if len(argv) != 2 or argv[0] != "-e":
+        return None
+    script, tokens, pos = argv[1], [], 0
+    for m in _AS_STRING.finditer(script):
+        tokens.append(("text", script[pos:m.start()]))
+        value = _as_unquote(m.group(1))
+        if value is None:
+            return None
+        tokens.append(("str", value))
+        pos = m.end()
+    tokens.append(("text", script[pos:]))
+    texts = [t for kind, t in tokens if kind == "text"]
+    strings = [t for kind, t in tokens if kind == "str"]
+    n = len(strings) - 5                         # labels, then title, prompt, default, "Select", "Cancel"
+    if n < 1:
+        return None
+    expected = ["choose from list {"] + [", "] * (n - 1) + [
+        "} with title ", " with prompt ", " default items {", "} OK button name ", " cancel button name ", ""]
+    if texts != expected or strings[-2:] != ["Select", "Cancel"]:
+        return None
+    labels, title, prompt, default = strings[:n], strings[n], strings[n + 1], strings[n + 2]
+    if len(set(labels)) != len(labels) or default not in labels:
+        return None
+    return Dialog(title=title, text=prompt, labels=labels, default=default, kind="list")
+
+
 def find_real(name: str, own_dir: Path) -> Optional[str]:
     """Find the real program on PATH, skipping our relay dir (and itself)."""
     for entry in os.environ.get("PATH", "").split(os.pathsep):
@@ -124,70 +176,9 @@ def find_real(name: str, own_dir: Path) -> Optional[str]:
     return None
 
 
-# ---------------------------------------------------------------- herdr side
-class PaneFlag:
-    """Mark the agent's pane `blocked` while omac waits, release afterwards.
-    The pane id is resolved from the terminal id on every call (panes can move)."""
-
-    def __init__(self, herdr: Herdr, terminal: Optional[str], fallback_pane: Optional[str], agent: str):
-        self.herdr, self.terminal, self.fallback, self.agent = herdr, terminal, fallback_pane, agent
-
-    @property
-    def pane(self) -> Optional[str]:
-        try:
-            return current_pane(self.herdr, self.terminal, self.fallback)
-        except HerdrError:
-            return None
-
-    def block(self, message: str) -> None:
-        pane = self.pane
-        if pane:
-            _quiet(self.herdr.call, "pane.report_agent", {"pane_id": pane, "source": core.SOURCE,
-                   "agent": self.agent, "state": "blocked", "message": message[:200]})
-
-    def release(self) -> None:
-        pane = self.pane
-        if pane:
-            _quiet(self.herdr.call, "pane.release_agent",
-                   {"pane_id": pane, "source": core.SOURCE, "agent": self.agent})
-            self.restore_session(pane)
-
-    def restore_session(self, pane: str) -> None:
-        """Releasing the pane makes herdr forget its resume command; send the
-        sidecar's last report again (validated) so restore keeps working."""
-        path = core.session_file(self.terminal) if self.terminal else None
-        if path is None or not path.is_file():
-            return
-        try:
-            params = json.loads(path.read_text())
-        except (OSError, ValueError):
-            return
-        if core.valid_session_report(params):
-            _quiet(self.herdr.call, "pane.report_agent_session", {**params, "pane_id": pane})
-
-
-def _quiet(fn, *args):
-    try:
-        return fn(*args)
-    except HerdrError as exc:
-        print(f"omac-herdr relay: {exc}", file=sys.stderr)
-        return None
-
-
-def notify(herdr: Herdr, title: str, body: str) -> None:
-    _quiet(herdr.call, "notification.show",
-           {"title": title[:80], "body": body[:240], "sound": "request"})
-
-
-def pane_label(herdr: Herdr, pane: Optional[str]) -> str:
-    if not pane:
-        return ""
-    try:
-        info = herdr.call("pane.get", {"pane_id": pane}).get("pane", {})
-        ws = herdr.call("workspace.get", {"workspace_id": info.get("workspace_id", "")}).get("workspace", {})
-        return f"{ws.get('label') or info.get('workspace_id', '?')} · {pane}"
-    except HerdrError:
-        return pane
+# ---------------------------------------------------------------- front-end compatibility
+# PaneFlag kept for callers/tests that use it directly; the implementation moved to frontends.
+PaneFlag = TuiFlag
 
 
 # ---------------------------------------------------------------- relay mode
@@ -204,48 +195,47 @@ def answer_path(request_file: Path) -> Path:
 
 
 def relay_decision(dialog: Dialog, env=os.environ, poll: float = 0.5) -> Optional[str]:
-    """Show `dialog` as a herdr popup and wait for the answer. Returns a label from
-    dialog.labels, or None (= Cancel/deny). Blocks until answered; omac's own timeout
+    """Show `dialog` in the front end's decision UI and wait for the answer. Returns a label
+    from dialog.labels, or None (= Cancel/deny). Blocks until answered; omac's own timeout
     kills us, and the reaper then cleans up."""
-    herdr = Herdr(env.get("HERDR_SOCKET_PATH"))
-    herdr.call("ping")                  # unreachable herdr: raise now -> deny at once instead of waiting out omac
-    flag = PaneFlag(herdr, env.get("OMAC_HERDR_TERMINAL"), env.get("HERDR_PANE_ID"), env.get("HERDR_AGENT", "unknown"))
-    pane = flag.pane
-    state = core.state_dir()
+    fe = frontends.for_env(env)
+    if fe is None:
+        return None
+    fe.check()
+    flag = fe.flag()
+    state = fe.state_dir()
     requests = state / "requests"
     requests.mkdir(mode=0o700, exist_ok=True)
-    req = Request(id=uuid.uuid4().hex, title=dialog.title, text=dialog.text, labels=dialog.labels,
-                  default=dialog.default, pane=pane, terminal=flag.terminal, harness=env.get("OMAC_HERDR_HARNESS"), agent=flag.agent,
-                  workdir=env.get("PWD"), relay_pid=os.getpid())
-    req_file = requests / f"{req.id}.json"
-    write_json_atomic(req_file, asdict(req))
+    req = {"id": uuid.uuid4().hex, "frontend": fe.kind, "title": dialog.title, "text": dialog.text,
+           "labels": dialog.labels, "default": dialog.default, "harness": env.get("OMAC_HERDR_HARNESS"),
+           "workdir": env.get("PWD"), "relay_pid": os.getpid(), "created": time.time()}
+    flag.block(dialog.title)                       # before writing: Core saves the agent's status here
+    req.update(fe.request_fields(flag))
+    req_file = requests / f"{req['id']}.json"
+    write_json_atomic(req_file, req)
     start_reaper(req_file)
-    flag.block(dialog.title)
-    notify(herdr, dialog.title, f"{pane_label(herdr, pane) or 'omac'}: decision waiting")
+    fe.notify(dialog.title, f"{fe.label(flag) or 'omac'}: decision waiting")
+    lock_path = state / "popup.lock"
     try:
-        # One popup at a time per herdr server: queue on a lock (released by the kernel if we die).
-        with open(state / "popup.lock", "w") as lock:
-            while True:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    time.sleep(poll)
-            opened = False
+        with open(lock_path, "w") as lock:
+            if fe.hold_lock_while_waiting:         # TUI: one modal popup at a time, queue on the lock
+                _acquire(lock, poll, flag)
             while not answer_path(req_file).exists():
-                if not opened:
+                if fe.hold_lock_while_waiting:
+                    fe.ensure_ask(req_file)
+                else:                              # Core: lock only around check-and-open (mod.open toggles)
+                    _acquire(lock, poll, flag)
                     try:
-                        herdr.call("plugin.pane.open", {"plugin_id": core.PLUGIN_ID, "entrypoint": "ask",
-                                                        "placement": "popup",
-                                                        "env": {"OMAC_HERDR_REQUEST": str(req_file)}})
-                        opened = True
-                    except HerdrError as exc:
-                        if exc.code == "unreachable":
-                            return None         # herdr went away: deny (finally releases what it can)
-                        if exc.code != "ui_busy":
-                            print(f"omac-herdr relay: popup failed: {exc}", file=sys.stderr)
+                        fe.ensure_ask(req_file)
+                    finally:
+                        fcntl.flock(lock, fcntl.LOCK_UN)
+                flag.tick()
                 time.sleep(poll)
             choice = answer_path(req_file).read_text().strip()
+    except HerdrError as exc:
+        if exc.code != "unreachable":
+            raise
+        return None                                # herdr went away: deny (finally releases what it can)
     finally:
         flag.release()
         for path in (req_file, answer_path(req_file)):
@@ -254,6 +244,16 @@ def relay_decision(dialog: Dialog, env=os.environ, poll: float = 0.5) -> Optiona
             except FileNotFoundError:
                 pass
     return choice if choice in dialog.labels else None
+
+
+def _acquire(lock, poll: float, flag) -> None:
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            flag.tick()
+            time.sleep(poll)
 
 
 def start_reaper(req_file: Path) -> None:
@@ -277,11 +277,16 @@ def pid_alive(pid: int) -> bool:
 
 
 # ---------------------------------------------------------------- entry points
+def _frontend_mode(own_env=os.environ) -> "tuple[Optional[str], str]":
+    kind = frontends.detect(own_env)
+    return kind, own_env.get("OMAC_HERDR_RELAY") or core.effective_relay_mode("auto", sys.platform, kind)
+
+
 def zenity_main(argv: List[str], own_dir: Path) -> int:
     dialog = parse_zenity(argv)
-    mode = os.environ.get("OMAC_HERDR_RELAY", "relay")
+    kind, mode = _frontend_mode()
     if dialog is None:
-        # Notifications/info from omac: herdr already shows blocked + a notification.
+        # Notifications/info from omac: the front end already shows blocked + attention.
         if "--list" in argv:
             return 1                                    # unknown list shape: fail closed
         return 0
@@ -290,8 +295,26 @@ def zenity_main(argv: List[str], own_dir: Path) -> int:
         if real is None:
             return 1
         return observe(lambda: subprocess.run([real, *argv]).returncode, dialog.title)
-    if not os.environ.get("HERDR_SOCKET_PATH"):
+    if kind is None:
         return 1
+    return _relay_and_print(dialog)
+
+
+def osascript_main(argv: List[str], own_dir: Path) -> int:
+    real = find_real("osascript", own_dir) or "/usr/bin/osascript"
+    title = osascript_choice_title(argv)
+    kind, mode = _frontend_mode()
+    if title is None or kind is None:
+        os.execv(real, [real, *argv])
+    if mode == "relay":
+        dialog = parse_osascript(argv)
+        if dialog is not None:
+            return _relay_and_print(dialog)
+        # Unknown script shape: never guess, let the native dialog ask (flagged below).
+    return observe(lambda: subprocess.run([real, *argv]).returncode, title)
+
+
+def _relay_and_print(dialog: Dialog) -> int:
     try:
         choice = relay_decision(dialog)
     except Exception as exc:                            # noqa: BLE001 — fail closed on anything
@@ -303,31 +326,23 @@ def zenity_main(argv: List[str], own_dir: Path) -> int:
     return 0
 
 
-def osascript_main(argv: List[str], own_dir: Path) -> int:
-    real = find_real("osascript", own_dir) or "/usr/bin/osascript"
-    title = osascript_choice_title(argv)
-    if title is None or not os.environ.get("HERDR_SOCKET_PATH"):
-        os.execv(real, [real, *argv])
-    return observe(lambda: subprocess.run([real, *argv]).returncode, title)
-
-
 def observe(run_real, title: str) -> int:
     """Observe mode: flag + notify, let the real dialog answer (stdout passes through)."""
     try:
-        herdr = Herdr()
-    except HerdrError:
+        fe = frontends.for_env(os.environ)
+        if fe is None:
+            return run_real()
+        fe.check()
+    except (HerdrError, RuntimeError):
         return run_real()
-    flag = PaneFlag(herdr, os.environ.get("OMAC_HERDR_TERMINAL"), os.environ.get("HERDR_PANE_ID"),
-                    os.environ.get("HERDR_AGENT", "unknown"))
-    pane = flag.pane
-    requests = core.state_dir() / "requests"
+    flag = fe.flag()
+    flag.block(title)
+    requests = fe.state_dir() / "requests"
     requests.mkdir(mode=0o700, exist_ok=True)
     marker = requests / f"observe-{uuid.uuid4().hex}.json"
-    write_json_atomic(marker, {"pane": pane, "terminal": flag.terminal, "agent": flag.agent,
-                               "relay_pid": os.getpid()})
+    write_json_atomic(marker, {"frontend": fe.kind, "relay_pid": os.getpid(), **fe.request_fields(flag)})
     start_reaper(marker)                # omac SIGKILLs the dialog on timeout: reaper releases the pane
-    flag.block(title)
-    notify(herdr, title, f"{pane_label(herdr, pane) or 'omac'}: decision waiting")
+    fe.notify(title, f"{fe.label(flag) or 'omac'}: decision waiting")
     signal.signal(signal.SIGTERM, lambda *_: (flag.release(), marker.unlink(), os._exit(1)))
     try:
         return run_real()

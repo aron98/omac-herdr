@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
 
 from omac_herdr import core  # noqa: E402
+from omac_herdr import frontends  # noqa: E402
 from omac_herdr.herdr import Herdr, HerdrError  # noqa: E402
 
 
@@ -30,9 +31,11 @@ def parse(argv):
     start.add_argument("--workdir")
     start.add_argument("--dry-run", action="store_true")
     resume = sub.add_parser("resume")
-    resume.add_argument("--harness", required=True)
-    resume.add_argument("--session", required=True)
-    resume.add_argument("--workdir", required=True)
+    resume.add_argument("--harness")
+    resume.add_argument("--session")
+    resume.add_argument("--workdir")
+    resume.add_argument("--last", action="store_true",
+                        help="resume the newest stored session for this folder (Herdr Core)")
     resume.add_argument("--dry-run", action="store_true")
     return parser.parse_args(argv)
 
@@ -49,8 +52,37 @@ def fail(message: str) -> int:
     return 2
 
 
+def last_session(workdir: Path) -> "dict | None":
+    """Newest session the herdr-bridge sidecar stored (Core mode) for this folder."""
+    folder = core.core_state_dir() / "sessions"
+    best = None
+    for path in folder.glob("core-*.json") if folder.is_dir() else []:
+        try:
+            rec = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(rec, dict) or os.path.realpath(str(rec.get("workdir", ""))) != str(workdir):
+            continue
+        try:
+            harness = core.normalize_harness(str(rec.get("harness")))
+        except ValueError:
+            continue
+        if core.valid_session_id(harness, rec.get("session_id")) and (best is None or rec.get("updated", 0) > best.get("updated", 0)):
+            best = {**rec, "harness": harness}
+    return best
+
+
 def main(argv=None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
+    if args.command == "resume":
+        if args.last:
+            rec = last_session(Path(os.path.realpath(args.workdir or os.getcwd())))
+            if rec is None:
+                return fail("no stored sandboxed session for this folder")
+            args.harness, args.session, args.workdir = rec["harness"], rec["session_id"], rec["workdir"]
+            print(f"omac-herdr: resuming {args.harness} session {args.session}", file=sys.stderr)
+        elif not (args.harness and args.session and args.workdir):
+            return fail("resume needs --harness, --session and --workdir (or --last)")
     try:
         config = core.load_config()
         harness = core.normalize_harness(args.harness or str(config["default_harness"]))
@@ -75,16 +107,20 @@ def main(argv=None) -> int:
     except ValueError as exc:
         return fail(str(exc))
 
-    mode = core.effective_relay_mode(str(config["relay"]))
+    frontend = frontends.detect(os.environ)
+    mode = core.effective_relay_mode(str(config["relay"]), sys.platform, frontend)
     env = core.launch_env(os.environ, harness, mode)
+    env["OMAC_HERDR_FRONTEND"] = frontend or "none"
+    if frontend == frontends.CORE:
+        env["OMAC_HERDR_STATE_DIR"] = str(core.core_state_dir())
     if args.dry_run:
-        print(json.dumps({"argv": argv_, "cwd": str(workdir), "relay": mode,
+        print(json.dumps({"argv": argv_, "cwd": str(workdir), "relay": mode, "frontend": frontend,
                           "env": {k: env[k] for k in ("HERDR_AGENT", "OMAC_HERDR_HARNESS", "PATH") if k in env}},
                          indent=2))
         return 0
-    if "HERDR_PANE_ID" not in os.environ:
-        print("omac-herdr: not inside a herdr pane; starting without herdr integration.", file=sys.stderr)
-    else:
+    if frontend is None:
+        print("omac-herdr: not inside herdr or Herdr Core; starting without integration.", file=sys.stderr)
+    elif frontend == frontends.TUI:
         terminal = pane_terminal(os.environ["HERDR_PANE_ID"])
         if terminal:
             env["OMAC_HERDR_TERMINAL"] = terminal   # stable across pane moves (relay + sidecar)

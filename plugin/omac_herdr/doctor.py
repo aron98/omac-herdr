@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
-from . import core
+from . import core, frontends, install
 from .herdr import Herdr, HerdrError
 
 OK, WARN, FAIL, INFO = "ok", "warn", "fail", "info"
@@ -76,6 +76,31 @@ def check_herdr() -> Check:
     return Check(OK, "herdr", out)
 
 
+def check_core() -> List[Check]:
+    """Herdr Core + Herdr app front end."""
+    checks = []
+    _, out = run(["hc", "--version"]) if shutil.which("hc") else (1, "")
+    checks.append(Check(OK if out else FAIL, "Herdr Core (hc)", out or "hc not on PATH"))
+    if not shutil.which("herdr-app"):
+        checks.append(Check(WARN, "Herdr app", "herdr-app not on PATH: decisions can't be shown on this machine",
+                            "run agents on the machine where the Herdr app runs"))
+        return checks
+    code, _ = run(["herdr-app", "status"])
+    checks.append(Check(OK if code == 0 else WARN, "Herdr app", "window running" if code == 0 else
+                        "window not running: decisions wait until it is open, then omac denies on timeout"))
+    target = install.herdr_app_home() / "mods" / frontends.ASK_MOD
+    try:
+        expected = install.render_mod(frontends.ASK_MOD)
+        same = target.is_dir() and all((target / f).is_file() and (target / f).read_text() == t
+                                       for f, t in expected.items())
+    except (OSError, ValueError) as exc:
+        same, expected = False, {}
+        checks.append(Check(WARN, "omac-herdr mod", str(exc)))
+    checks.append(Check(OK if same else WARN, "omac-herdr mod", str(target) if same else "missing or outdated",
+                        "" if same else "python3 " + str(core.plugin_root() / "plugin" / "install_core.py")))
+    return checks
+
+
 def check_omac() -> Check:
     if not shutil.which("omac"):
         return Check(FAIL, "omac", "not on PATH", "install omac (oh-my-agentic-coder)")
@@ -93,7 +118,7 @@ def check_config() -> Check:
         cfg = core.load_config()
     except ValueError as exc:
         return Check(FAIL, "config", str(exc), f"fix {core.config_dir() / 'config.json'}")
-    mode = core.effective_relay_mode(str(cfg["relay"]))
+    mode = core.effective_relay_mode(str(cfg["relay"]), sys.platform, frontends.detect(os.environ))
     return Check(OK, "config", f"harness={cfg['default_harness']} relay={mode} placement={cfg['placement']}")
 
 
@@ -115,16 +140,21 @@ def check_sandbox_isolation() -> List[Check]:
     """Verify S1 and S3 on this machine with omac's own sandbox."""
     if not shutil.which("omac"):
         return [Check(WARN, "sandbox probes", "skipped: omac not on PATH")]
-    targets = {"plugin": core.plugin_root(), "plugin state": core.state_dir(), "skill": core.skill_dir()}
+    targets = {"plugin": core.plugin_root(), "plugin state": core.state_dir(), "skill": core.skill_dir(),
+               "Core state": core.core_state_dir(), "Herdr app mods": install.herdr_app_home() / "mods"}
     lines = []
     for label, path in targets.items():
         lines.append(f'if touch "{path}/.omac-herdr-probe" 2>/dev/null; then rm -f "{path}/.omac-herdr-probe"; '
                      f'echo "WRITABLE {label}"; fi')
     socket_path = os.environ.get("HERDR_SOCKET_PATH", "")
-    lines.append('env | grep -q "^HERDR_" && echo "HERDR_ENV_VISIBLE"')
-    if socket_path:
-        lines.append(f'curl -s -m 2 --unix-socket "{socket_path}" http://herdr/ >/dev/null 2>&1; '
-                     f'[ $? -ne 7 ] && echo "SOCKET_REACHABLE"')
+    lines.append('env | grep -q "^HERDR_\\|^HC_" && echo "HERDR_ENV_VISIBLE"')
+    sockets = [socket_path, os.environ.get("HC_TERMINAL_SOCKET", ""),
+               str(install.herdr_app_home() / "herdr-app.sock")]
+    for sock in filter(None, sockets):
+        if os.path.exists(sock):
+            lines.append(f'curl -s -m 2 --unix-socket "{sock}" http://herdr/ >/dev/null 2>&1; '
+                         f'[ $? -ne 7 ] && echo "SOCKET_REACHABLE"')
+    lines.append(f'ls "{core.core_state_dir()}/requests" >/dev/null 2>&1 && echo "REQUESTS_READABLE"')
     code, out = sandbox_probe("; ".join(lines) + "; true")
     if code != 0:
         return [Check(WARN, "sandbox probes", f"omac sandbox run failed: {out[-200:]}")]
@@ -133,22 +163,30 @@ def check_sandbox_isolation() -> List[Check]:
     checks.append(Check(FAIL, "sandbox cannot write our files", "writable: " + ", ".join(writable),
                         "move the plugin/skill out of any sandbox-writable path") if writable
                   else Check(OK, "sandbox cannot write our files", "plugin, state dir and skill are read-only"))
-    leaked = "HERDR_ENV_VISIBLE" in out or "SOCKET_REACHABLE" in out
-    checks.append(Check(FAIL, "sandbox cannot reach herdr", "HERDR_* env or herdr socket visible in the sandbox",
+    leaked = any(m in out for m in ("HERDR_ENV_VISIBLE", "SOCKET_REACHABLE", "REQUESTS_READABLE"))
+    checks.append(Check(FAIL, "sandbox cannot reach herdr", "herdr/Herdr Core env, a socket or the decision requests "
+                        "are visible in the sandbox",
                         "remove herdr paths/vars from your omac sandbox grants (allow_vars, allow_unix_dir)")
-                  if leaked else Check(OK, "sandbox cannot reach herdr", "no HERDR_* env, socket not connectable"))
+                  if leaked else Check(OK, "sandbox cannot reach herdr",
+                                       "no HERDR_*/HC_* env, no socket connectable, decision requests unreadable"))
     return checks
+
+
+def install_hint() -> str:
+    if frontends.detect(os.environ) == frontends.CORE:
+        return "python3 " + str(core.plugin_root() / "plugin" / "install_core.py")
+    return "herdr plugin action invoke omac-herdr.install-skill"
 
 
 def check_skill() -> List[Check]:
     target, source = core.skill_dir(), core.plugin_root() / "skill" / core.SKILL_NAME
     if not core.skill_installed(target):
         return [Check(WARN, "herdr-bridge skill", "not installed: restore/resume is off",
-                      "herdr plugin action invoke omac-herdr.install-skill")]
+                      install_hint())]
     checks = []
     if tree_hash(target) != tree_hash(source):
         checks.append(Check(WARN, "herdr-bridge skill", f"{target} differs from this plugin version",
-                            "herdr plugin action invoke omac-herdr.install-skill"))
+                            install_hint()))
     else:
         checks.append(Check(OK, "herdr-bridge skill", f"installed at {target}"))
     _, out = run(["omac", "list"]) if shutil.which("omac") else (1, "")
@@ -165,7 +203,7 @@ def check_skill() -> List[Check]:
             "omac-herdr-bridge.js"
         same = hook.is_file() and hook.read_bytes() == (source / "hooks" / "opencode-herdr-bridge.js").read_bytes()
         checks.append(Check(OK if same else WARN, "OpenCode hook", str(hook) if same else "missing or outdated",
-                            "" if same else "herdr plugin action invoke omac-herdr.install-skill"))
+                            "" if same else install_hint()))
     return checks
 
 
@@ -192,8 +230,16 @@ def check_display() -> Optional[Check]:
 
 
 def run_all() -> List[Check]:
-    checks: List[Check] = [check_python(), check_herdr(), check_omac(), check_config(), check_placement()]
-    groups: List[Callable[[], object]] = [check_sandbox_isolation, check_skill, check_restore_settings]
+    frontend = frontends.detect(os.environ)
+    checks: List[Check] = [check_python()]
+    if frontend == frontends.CORE:
+        checks.extend(check_core())
+    else:
+        checks.append(check_herdr())
+    checks += [check_omac(), check_config(), check_placement()]
+    groups: List[Callable[[], object]] = [check_sandbox_isolation, check_skill]
+    if frontend != frontends.CORE:
+        groups.append(check_restore_settings)
     for group in groups:
         result = group()
         checks.extend(result if isinstance(result, list) else [result])

@@ -88,6 +88,13 @@ V = verified by running it, C = read in code/docs, I = inference.
 - V: a mod with `place: bottom` added to `mods/` was not docked into the user's existing `main` layout, so it never ran.
 - V: from the sandbox, `~/.config/herdr-app` (incl. `mods/`) isn't writable and `~/.local/state/omac-herdr/requests` isn't readable.
 
+### Phase 2b (live, macOS, Herdr Core 0.1.22 + app)
+- V: Core relay end to end: omac's macOS `osascript` dialog → strict AppleScript parse → blocked root status written to the agent's TTY (`/dev/tty` from the relay works) → request file → `herdr-app do mod.open --name omac-herdr` → user clicked → `Allow once` → HTTP 200. Two concurrent requests: answered in sequence in one dialog (1 s and 5 s after the prompt). Status cleared, no request files left, dialog closed.
+- V: timeout path: omac denies after 60 s, the status is cleared and the request removed; the dialog closes itself when its request disappears (fixed: it used to stay open and block the next request).
+- V: the app's `fs/promises` for mods has `exists()` but **no `stat()`**. A swallowed TypeError made clicks write nothing; only Esc (handled by the app itself) closed the dialog.
+- V: `herdr-app check` requires a `main.js` in every mod, so palette entries live in the dialog mod's `mod.json`.
+- V: **unit tests running inside a Herdr Core terminal drove the real app** (front-end detection saw `HC_TERMINAL_ID`). Tests now strip `HC_*`/`HERDR_*`/`OMAC_*` first (`tests/_isolate.py`).
+
 ## Claude / OpenCode hooks
 - C: claude `--settings <file-or-json>` loads extra settings (so hooks don't need to be written to `~/.claude`). omac passes args after `--` to the harness.
 - C: herdr's official claude hook no-ops without `HERDR_ENV`/`HERDR_SOCKET_PATH`/`HERDR_PANE_ID` (all stripped in the sandbox).

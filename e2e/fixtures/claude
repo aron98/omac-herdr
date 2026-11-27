@@ -1,0 +1,8 @@
+#!/bin/sh
+# Fake "claude" for e2e: makes one network request (triggers omac's prompt), then idles.
+# The URL comes from ./.fake-url: env vars like FAKE_URL are stripped by the sandbox.
+URL="$(cat .fake-url 2>/dev/null || echo https://example.org)"
+echo "fake-claude: requesting $URL"
+curl -s -o /dev/null -w "RESULT HTTP %{http_code}\n" "$URL"
+echo "fake-claude: idle"
+exec sleep 3600

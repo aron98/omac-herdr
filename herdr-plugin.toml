@@ -1,0 +1,27 @@
+id = "omac-herdr"
+name = "omac for herdr"
+version = "0.1.0"
+description = "Run omac-sandboxed Claude Code / OpenCode agents in herdr; answer sandbox decisions in herdr popups."
+min_herdr_version = "0.9.5"
+platforms = ["linux", "macos"]
+
+[[actions]]
+id = "start-claude"
+title = "omac: start Claude Code (sandboxed)"
+contexts = ["workspace", "pane"]
+command = ["python3", "plugin/action.py", "start", "claude-code"]
+
+[[actions]]
+id = "start-opencode"
+title = "omac: start OpenCode (sandboxed)"
+contexts = ["workspace", "pane"]
+command = ["python3", "plugin/action.py", "start", "opencode"]
+
+# Popup opened by the relay for each omac decision (SPEC §4.2).
+[[panes]]
+id = "ask"
+title = "omac decision"
+placement = "popup"
+width = "80%"
+height = "70%"
+command = ["python3", "plugin/ask.py"]

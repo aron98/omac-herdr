@@ -1,0 +1,237 @@
+"""Shared, side-effect-free rules: harnesses, validation, argv/env building, path checks.
+
+Everything security-relevant that can be unit-tested lives here (SPEC §2).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+from typing import Dict, List, Mapping, Optional
+
+PLUGIN_ID = "omac-herdr"
+SOURCE = "custom:omac-herdr"
+SKILL_NAME = "herdr-bridge"
+
+# omac harness name -> herdr agent label + harness-native session id format.
+HARNESSES: Dict[str, Dict[str, str]] = {
+    "claude-code": {
+        "agent": "claude",
+        "session_re": r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+    },
+    "opencode": {"agent": "opencode", "session_re": r"ses_[A-Za-z0-9]{1,64}"},
+}
+HARNESS_ALIASES = {"claude": "claude-code", "cc": "claude-code"}
+
+RELAY_MODES = ("auto", "relay", "observe", "native")
+PLACEMENTS = ("tab", "split")
+DEFAULT_CONFIG = {"default_harness": "claude-code", "relay": "auto", "placement": "tab", "omac_args": []}
+# Flags users may add to `omac start|continue` via config. Anything that weakens the
+# sandbox (--no-sandbox, --sandbox, --open-port, --inner, ...) is deliberately absent.
+OMAC_ARG_ALLOWLIST = {
+    "--ephemeral-cache": None,
+    "--cache-scope": ("global", "config", "workdir"),
+}
+# herdr's rules for a reported resume_argv (src/agent_resume.rs).
+RESUME_MAX_ELEMENTS = 64
+RESUME_MAX_BYTES = 8192
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+class ConfigError(ValueError):
+    pass
+
+
+# ---------------------------------------------------------------- harnesses
+def normalize_harness(name: str) -> str:
+    name = HARNESS_ALIASES.get(name, name)
+    if name not in HARNESSES:
+        raise ValueError(f"unsupported harness {name!r} (supported: {', '.join(HARNESSES)})")
+    return name
+
+
+def agent_label(harness: str) -> str:
+    return HARNESSES[normalize_harness(harness)]["agent"]
+
+
+def valid_session_id(harness: str, session_id: str) -> bool:
+    pattern = HARNESSES[normalize_harness(harness)]["session_re"]
+    return isinstance(session_id, str) and re.fullmatch(pattern, session_id) is not None
+
+
+# ---------------------------------------------------------------- paths
+def plugin_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def relay_dir() -> Path:
+    return plugin_root() / "relay"
+
+
+def launcher_path() -> Path:
+    return plugin_root() / "plugin" / "launch.py"
+
+
+def _xdg(var: str, default: str) -> Path:
+    value = os.environ.get(var)
+    return Path(value) if value else Path.home() / default
+
+
+def state_dir() -> Path:
+    """Plugin state dir. The relay runs under omac (not as a herdr plugin command),
+    so it can't rely on HERDR_PLUGIN_STATE_DIR and derives herdr's default."""
+    env = os.environ.get("HERDR_PLUGIN_STATE_DIR")
+    path = Path(env) if env else _xdg("XDG_STATE_HOME", ".local/state") / "herdr" / "plugins" / PLUGIN_ID
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+def decision_pending() -> bool:
+    """True while a relayed decision waits for the user. herdr 0.9.5 moves keyboard
+    input away from an open popup when anything focuses a pane/tab via the API, so
+    callers must not focus new panes while this is true (notes/findings.md)."""
+    requests = state_dir() / "requests"
+    return requests.is_dir() and any(p.suffix == ".json" and not p.name.startswith("observe-")
+                                     for p in requests.iterdir())
+
+
+def config_dir() -> Path:
+    env = os.environ.get("HERDR_PLUGIN_CONFIG_DIR")
+    return Path(env) if env else _xdg("XDG_CONFIG_HOME", ".config") / "herdr" / "plugins" / "config" / PLUGIN_ID
+
+
+def skill_dir() -> Path:
+    return _xdg("XDG_CONFIG_HOME", ".config") / "agents" / "skills" / SKILL_NAME
+
+
+def is_within(child: Path, parent: Path) -> bool:
+    child, parent = Path(os.path.realpath(child)), Path(os.path.realpath(parent))
+    return child == parent or parent in child.parents
+
+
+def relay_placement_problem(workdir: Path, root: Optional[Path] = None) -> Optional[str]:
+    """S3: our executables must not be writable from the sandbox. The sandbox can
+    write the workdir and temp dirs, so refuse when the plugin lives in either."""
+    root = root or plugin_root()
+    if is_within(root, workdir):
+        return f"the omac-herdr plugin ({root}) is inside the workdir ({workdir}); a sandboxed agent could rewrite it"
+    temp_roots = {tempfile.gettempdir(), "/tmp", "/private/tmp", "/var/tmp"}
+    for temp in temp_roots:
+        if os.path.isdir(temp) and is_within(root, Path(temp)):
+            return f"the omac-herdr plugin ({root}) is inside a temp dir ({temp}) the sandbox can write"
+    return None
+
+
+# ---------------------------------------------------------------- config
+def load_config(path: Optional[Path] = None) -> Dict[str, object]:
+    path = path or config_dir() / "config.json"
+    config = dict(DEFAULT_CONFIG)
+    if path.is_file():
+        try:
+            user = json.loads(path.read_text())
+        except ValueError as exc:
+            raise ConfigError(f"{path}: invalid JSON: {exc}") from exc
+        if not isinstance(user, dict):
+            raise ConfigError(f"{path}: expected a JSON object")
+        unknown = set(user) - set(DEFAULT_CONFIG)
+        if unknown:
+            raise ConfigError(f"{path}: unknown keys: {', '.join(sorted(unknown))}")
+        config.update(user)
+    config["default_harness"] = normalize_harness(str(config["default_harness"]))
+    if config["relay"] not in RELAY_MODES:
+        raise ConfigError(f"relay must be one of {RELAY_MODES}")
+    if config["placement"] not in PLACEMENTS:
+        raise ConfigError(f"placement must be one of {PLACEMENTS}")
+    config["omac_args"] = validate_omac_args(config["omac_args"])
+    return config
+
+
+def validate_omac_args(args: object) -> List[str]:
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        raise ConfigError("omac_args must be a list of strings")
+    out: List[str] = []
+    for arg in args:
+        flag, _, value = arg.partition("=")
+        if flag not in OMAC_ARG_ALLOWLIST:
+            raise ConfigError(f"omac_args: {flag!r} is not allowed (allowed: {', '.join(OMAC_ARG_ALLOWLIST)})")
+        choices = OMAC_ARG_ALLOWLIST[flag]
+        if choices is None and value:
+            raise ConfigError(f"omac_args: {flag} takes no value")
+        if choices is not None and value not in choices:
+            raise ConfigError(f"omac_args: {flag} must be {flag}=<{'|'.join(choices)}>")
+        out.append(arg)
+    return out
+
+
+def effective_relay_mode(mode: str, platform: str = sys.platform) -> str:
+    if mode != "auto":
+        return mode
+    return "observe" if platform == "darwin" else "relay"
+
+
+# ---------------------------------------------------------------- launch
+def omac_argv(command: str, harness: str, omac_args: List[str], session_id: Optional[str] = None,
+              harness_args: Optional[List[str]] = None) -> List[str]:
+    """argv for `omac start|continue`. Always names the harness: omac defaults to
+    opencode, so `omac continue -s <claude-id>` would resume the wrong harness."""
+    if command not in ("start", "continue"):
+        raise ValueError(command)
+    harness = normalize_harness(harness)
+    argv = ["omac", command, harness, *validate_omac_args(omac_args)]
+    if session_id is not None:
+        if command != "continue" or not valid_session_id(harness, session_id):
+            raise ValueError(f"invalid {harness} session id: {session_id!r}")
+        argv += ["-s", session_id]
+    if harness_args:
+        argv += ["--", *harness_args]
+    return argv
+
+
+def harness_args(harness: str, skill: Optional[Path] = None) -> List[str]:
+    """Extra harness args: load the herdr-bridge Claude hooks from the (sandbox
+    read-only) skill dir via --settings instead of writing to ~/.claude."""
+    skill = skill or skill_dir()
+    settings = skill / "hooks" / "claude-settings.json"
+    if normalize_harness(harness) == "claude-code" and settings.is_file():
+        return ["--settings", str(settings)]
+    return []
+
+
+def launch_env(base: Mapping[str, str], harness: str, relay_mode: str,
+               relay: Optional[Path] = None) -> Dict[str, str]:
+    env = dict(base)
+    harness = normalize_harness(harness)
+    env["HERDR_AGENT"] = agent_label(harness)        # detection hint, read from the omac process environ
+    env["OMAC_HERDR_HARNESS"] = harness              # for the herdr-bridge sidecar (env_passthrough)
+    if relay_mode != "native":
+        relay = relay or relay_dir()
+        parts = [p for p in env.get("PATH", "").split(os.pathsep) if p and Path(p) != relay]
+        env["PATH"] = os.pathsep.join([str(relay), *parts])
+        env["OMAC_HERDR_RELAY"] = relay_mode
+    else:
+        env.pop("OMAC_HERDR_RELAY", None)
+    return env
+
+
+def resume_argv(harness: str, session_id: str, workdir: str) -> Optional[List[str]]:
+    """Command herdr types into the restored pane's shell. Built from host values only.
+    Returns None (no resume => pane restores as a shell) if herdr's rules can't be met."""
+    harness = normalize_harness(harness)
+    if not valid_session_id(harness, session_id):
+        return None
+    argv = ["python3", str(launcher_path()), "resume", "--harness", harness,
+            "--session", session_id, "--workdir", workdir]
+    return argv if resume_argv_ok(argv) else None
+
+
+def resume_argv_ok(argv: List[str]) -> bool:
+    if not argv or len(argv) > RESUME_MAX_ELEMENTS:
+        return False
+    if "/" in argv[0] or not argv[0]:
+        return False
+    if any("'" in a or _CONTROL.search(a) for a in argv):
+        return False
+    return sum(len(a.encode()) for a in argv) <= RESUME_MAX_BYTES

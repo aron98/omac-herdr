@@ -1,0 +1,5 @@
+e2e/bin/
+e2e/known_hosts
+e2e/authorized_keys
+__pycache__/
+*.pyc

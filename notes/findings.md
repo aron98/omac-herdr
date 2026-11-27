@@ -1,0 +1,61 @@
+# Findings (research + spikes, 2026-11-27)
+
+herdr 0.9.5, omac 0.14 (macOS: Seatbelt; Linux: bwrap, Ubuntu 24.04 container).
+V = verified by running it, C = read in code/docs, I = inference.
+
+## Sandbox vs herdr
+- V (macOS, `omac sandbox run`): `HERDR_*` env stripped; connecting to the herdr socket fails with `EPERM`; `~/.config/herdr` is neither readable nor writable; `~/.local/state/herdr`, `~/.local/state/omac` and `~/.local/bin` are not writable. Anything inside the workdir **is** writable.
+- C: the herdr socket is mode 0600 with no auth or capability scoping. Any same-uid client can drive every pane (src/server/socket_paths.rs, src/platform/unix_common.rs). A separate herdr session/machine is **not** an isolation boundary.
+- C: env allowlist inside the sandbox: `OMAC_*`, HOME, PATH, PWD, TMPDIR, LANG, LC_*, TERM, COLORTERM (+ harness vars) (omac internal/sandboxprofile/env.go:87-99).
+- C: `~/.claude` is read+write inside the sandbox for the claude harness (omac internal/config/harness.go:332).
+- V: regular checkout: `.git/hooks` and `.git/config` are writable from the sandbox (macOS `omac start --inner sh`, Linux `omac sandbox run`). Filed as TNG/oh-my-agentic-coder#542. Worktrees are protected (grants.go:273-330).
+
+## Detection
+- V (macOS): `omac sandbox run -- claude` is detected as `claude` without `HERDR_AGENT`. claude leads its own foreground process group under sandbox-exec.
+- V (macOS): herdr showed `idle` while omac's network dialog was waiting. herdr can't see omac decisions.
+- C: `HERDR_AGENT` is read from the process environ block (KERN_PROCARGS2 / /proc/pid/environ) and must be present at exec. bwrap `--new-session` leaves the TTY group, so it is needed on Linux.
+- V (Linux): `HERDR_AGENT=claude` on the omac process made herdr report agent `claude`.
+
+## omac decisions
+- C: three decision kinds: network host prompt (supervisor; 11 options; default "Deny once"; 60 s), skill-route approval (facade; 5 options; 60 s), protected-file dialog (5 min).
+- C: backends run by bare name via PATH: macOS `osascript`; Linux `zenity` then `kdialog`. Approval chooser additionally requires DISPLAY/WAYLAND_DISPLAY on Linux. No TTY fallback. No "pending" audit event (decisions are logged after the answer). A timeout is logged as `prompt:deny`.
+- V (Linux, over SSH, no relay): `no dialog backend available; network prompt falls back to on_unavailable=deny`, a silent deny (INFO log only).
+- V: argv formats:
+  - macOS: `osascript -e 'choose from list {…} with title "…" with prompt "…" default items {"Deny once"} OK button name "Select" cancel button name "Cancel"'`, plus `display notification` for alerts.
+  - Linux network: `zenity --list --no-markup --title T --text X --column Choice --width W --height H <labels…>`.
+  - Linux approvals: `zenity --list --radiolist --title T --text X --column "" --column Decision --width W --height H (TRUE|FALSE label)…`.
+- V (macOS): a PATH `osascript` shim answering "Allow once" → HTTP 200, "Deny once" → refused. The shim sees `HERDR_PANE_ID`.
+
+## Relay over SSH (local client → Linux host via `herdr --remote`)
+- V: popup visible on the remote client ~1 s after the request; pane `blocked` while waiting; Allow → HTTP 200; Deny → refused; pane released afterwards.
+- V: prompt fired with no client attached → pane stays `blocked`; the popup appears ~1 s after the client attaches; the answer still works.
+- V: no answer within 60 s → omac denies and the relay is killed. **The popup stays open (stale)**, so the next prompt would get `ui_busy`.
+- V: a server started with `nohup herdr server` makes `herdr --remote` ask to restart it. Let the remote client start the server.
+
+## Resume / restore
+- C: omac has no own session id; `omac continue [harness] -s <id>` takes the harness-native id (claude UUID, opencode `ses_…`). **The harness defaults to opencode.**
+- V: a host-side `report-agent-session --source custom:omac --agent claude … -- omac continue -s <id>` is persisted (`agent_resume` in session.json). After a server restart herdr **typed it into the restored shell**.
+- C: precedence: reported `resume_argv` > built-in `claude --resume` (only for official `herdr:<agent>` sources). The stored command is dropped when the agent exits. Global switch only: `[session] resume_agents_on_restore`.
+- C: rules: argv[0] is a bare command name, no apostrophes/control chars, ≤64 elements, ≤8 KiB.
+
+## herdr UI pieces
+- V: `pane.report_agent state=blocked` from a host process works without a detected agent; it rolls up to the workspace. `pane.release_agent` (socket) returns the pane to detection.
+- V: `herdr pane release-agent --source …` CLI rejects its own option (0.9.5 bug).
+- V: `notification.show` → `shown:false, reason:no_foreground_client` with no client; `shown:true` with a client.
+- V: popup round trip: `plugin.pane.open {env: {...}}` passes env to the popup command; stdin input works; the popup has no `HERDR_PANE_ID`. State dir: `~/.local/state/herdr/plugins/<id>`.
+- V: **focus steals popup input.** While a popup is open, `tab.create {focus:true}` (and likely any API focus change) moves keyboard input to the new pane even though the popup stays drawn. The user's "1⏎" went into an agent pane. `focus:false` keeps the input in the popup. Mitigation: never focus new panes while a decision is pending (`core.decision_pending`). Worth reporting to herdr: API focus changes bypass popup modality.
+- V: `herdr plugin action invoke --plugin <id>` rejects its own option too (same CLI bug as release-agent). The socket method `plugin.action.invoke {plugin_id, action_id}` works.
+- V: plugin action context includes `focused_pane_cwd`, `workspace_cwd`, `focused_pane_id`.
+- V: the sandbox strips arbitrary env vars (e.g. `FAKE_URL`) before they reach the harness, as designed. Test fixtures must use files in the workdir.
+- V (Linux, no display): `omac start` prints `notice: no dialog backend available; sidecar requests that need approval are denied`. That confirms SPEC Q2.
+- C: installed plugins live under `~/.config/herdr/plugins/github-installations/` (not sandbox-readable).
+
+## omac sidecars
+- C: sidecars run unsandboxed on the host, one set per `omac start`. Env is built from scratch: base passthrough + `env_passthrough` + SIDECAR_PORT, SIDECAR_SKILL, OMAC_WORKDIR. No session id or harness is passed.
+- C: the sandbox reaches the sidecar via `$OMAC_<MOUNT>_BASE` + `X-Omac-Facade-Token`. Global skills live in `~/.config/agents/skills/<name>` (read-only in the sandbox). Per-route `approvals` (`none` | `required`).
+- C: workdir identity = resolved absolute path. Registration, cache and "always" approvals are per path, so a fresh worktree starts clean.
+- V: `omac start` refuses on a changed global skill (`files changed since register`).
+
+## Claude / OpenCode hooks
+- C: claude `--settings <file-or-json>` loads extra settings (so hooks don't need to be written to `~/.claude`). omac passes args after `--` to the harness.
+- C: herdr's official claude hook no-ops without `HERDR_ENV`/`HERDR_SOCKET_PATH`/`HERDR_PANE_ID` (all stripped in the sandbox).

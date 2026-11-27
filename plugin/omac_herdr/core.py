@@ -221,10 +221,13 @@ def omac_argv(command: str, harness: str, omac_args: List[str], session_id: Opti
 # Runs inside the sandbox (as a Claude SessionStart hook): posts Claude's hook JSON,
 # which carries session_id, to the herdr-bridge sidecar through omac's facade.
 # Never fails the hook; a no-op when the skill is not mounted.
+# omac exposes the skill as OMAC_HERDR_BRIDGE_BASE (omac start) or, for a user-global
+# skill in some modes, OMAC_G_HERDR_BRIDGE_BASE: accept either.
 CLAUDE_SESSION_HOOK = (
-    '[ -n "$OMAC_HERDR_BRIDGE_BASE" ] && curl -s -m 3 -o /dev/null '
+    'b="${OMAC_HERDR_BRIDGE_BASE:-$OMAC_G_HERDR_BRIDGE_BASE}"; '
+    '[ -n "$b" ] && curl -s -m 3 -o /dev/null '
     '-H "X-Omac-Facade-Token: $OMAC_FACADE_TOKEN" -H "Content-Type: application/json" '
-    '--data-binary @- "$OMAC_HERDR_BRIDGE_BASE/session"; exit 0'
+    '--data-binary @- "$b/session"; exit 0'
 )
 
 

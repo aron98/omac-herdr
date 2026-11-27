@@ -89,7 +89,8 @@ class HarnessArgsTests(unittest.TestCase):
             args = core.harness_args("claude-code", skill)
             self.assertEqual(args[0], "--settings")
             hook = json.loads(args[1])["hooks"]["SessionStart"][0]["hooks"][0]
-            self.assertIn("$OMAC_HERDR_BRIDGE_BASE/session", hook["command"])
+            self.assertIn("$OMAC_G_HERDR_BRIDGE_BASE", hook["command"])
+            self.assertIn('"$b/session"', hook["command"])
             self.assertTrue(hook["command"].rstrip().endswith("exit 0"))
             self.assertEqual(core.harness_args("opencode", skill), [])
 

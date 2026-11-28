@@ -296,10 +296,10 @@ def s_action_while_popup(client: Client):
 
 
 def sidecar_reported(session_id: str) -> bool:
-    """True once a herdr-bridge sidecar has reported `session_id` (its log names the session's pane;
-    we match on the sidecar log of the most recent sessions)."""
-    logs = remote("tail -n 3 /home/dev/.local/state/omac/run/*/logs/herdr-bridge.log 2>/dev/null")
-    return "reported session" in logs
+    """True once a herdr-bridge sidecar has reported exactly `session_id` to herdr. (Matching any
+    "reported session" line once let another agent's report satisfy this check.)"""
+    return f"reported session {session_id} " in remote(
+        "cat /home/dev/.local/state/omac/run/*/logs/herdr-bridge.log 2>/dev/null")
 
 
 def pane_by_cwd(cwd: str) -> str | None:

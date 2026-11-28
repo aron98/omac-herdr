@@ -15,7 +15,7 @@
       "args": {
         "argv": [
           "sh",
-          "-lc",
+          "-c",
           "\"$HOME/.local/bin/omac-herdr\" start claude-code"
         ]
       },
@@ -28,7 +28,7 @@
       "args": {
         "argv": [
           "sh",
-          "-lc",
+          "-c",
           "\"$HOME/.local/bin/omac-herdr\" start opencode"
         ]
       },
@@ -41,7 +41,7 @@
       "args": {
         "argv": [
           "sh",
-          "-lc",
+          "-c",
           "\"$HOME/.local/bin/omac-herdr\" resume --last"
         ]
       },
@@ -54,7 +54,7 @@
       "args": {
         "argv": [
           "sh",
-          "-lc",
+          "-c",
           "\"$HOME/.local/bin/omac-herdr\" doctor"
         ]
       },

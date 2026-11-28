@@ -17,12 +17,14 @@ from . import core
 CORE_MODS = ("omac-herdr",)
 WRAPPER_MARK = "# installed by omac-herdr"
 # Palette entries and programs.json run this on whichever machine the space belongs to (this
-# computer, WSL, an SSH server), through a login shell so $HOME and PATH are that machine's.
+# computer, WSL, an SSH server). Plain `sh -c` keeps the app's / core's environment (a login
+# /bin/sh on macOS wouldn't read ~/.zprofile, where Homebrew's PATH usually lives); the
+# wrapper adds the usual install dirs to PATH itself.
 PORTABLE = '"$HOME/.local/bin/omac-herdr" {}'
 
 
 def portable_argv(*args: str) -> List[str]:
-    return ["sh", "-lc", PORTABLE.format(" ".join(args))]
+    return ["sh", "-c", PORTABLE.format(" ".join(args))]
 
 
 def wrapper_text(root: Optional[Path] = None) -> str:
@@ -32,6 +34,7 @@ def wrapper_text(root: Optional[Path] = None) -> str:
     return f"""#!/bin/sh
 {WRAPPER_MARK} ({root}); re-run its installer after moving the checkout.
 ROOT="{root}"
+PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH
 case "$1" in
   start|resume) exec python3 "$ROOT/plugin/launch.py" "$@" ;;
   doctor) shift; exec python3 "$ROOT/plugin/doctor.py" "$@" ;;

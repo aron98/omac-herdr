@@ -47,7 +47,7 @@ class ProgramsTests(unittest.TestCase):
             self.assertEqual(data["shells"], ["xonsh"])
             entry = data["programs"]["omac-claude-code"]
             self.assertEqual(entry["match"], ["omac-claude-code"])
-            self.assertEqual(entry["run"], ["sh", "-lc", '"$HOME/.local/bin/omac-herdr" start claude-code'])
+            self.assertEqual(entry["run"], ["sh", "-c", '"$HOME/.local/bin/omac-herdr" start claude-code'])
             self.assertTrue((ROOT / "mod" / "omac-herdr" / Path(entry["icon"]).name).is_file())
 
     def test_refuses_broken_file(self):
@@ -86,7 +86,7 @@ class WrapperTests(unittest.TestCase):
         mod = json.loads(install.render_mod("omac-herdr")["mod.json"])
         for entry in mod["palette"]:
             argv = entry["args"]["argv"]
-            self.assertEqual(argv[:2], ["sh", "-lc"])
+            self.assertEqual(argv[:2], ["sh", "-c"])
             self.assertTrue(argv[2].startswith('"$HOME/.local/bin/omac-herdr" '), argv)
 
 

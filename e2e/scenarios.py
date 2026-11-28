@@ -518,7 +518,7 @@ def s_core_remote(client: Client):
     remote(f"rm -rf {workdir}; mkdir -p {workdir} && echo https://example.org > {workdir}/.fake-url", check=True)
     # Exactly what the app would start: the palette entry's command, with the tab's labels.
     agent = hc_json(f"run --bg --cwd {workdir} --label herdr.space=sp-e2e --label herdr.tab=tb-e2e -- "
-                    "sh -lc '\"$HOME/.local/bin/omac-herdr\" start claude-code'").get("address")
+                    "sh -c '\"$HOME/.local/bin/omac-herdr\" start claude-code'").get("address")
     check("agent started in a labelled terminal", agent)
     blocked = wait_for(lambda: (hc_json(f"get {agent}").get("status") or {}).get("state") == "blocked", 60)
     check("agent shown as blocked (OSC 7501 root record)", blocked, str(hc_json(f"get {agent}").get("status")))
@@ -550,7 +550,7 @@ def s_core_remote(client: Client):
     work2 = "/home/dev/work/core-nolabel"
     remote(f"rm -rf {work2}; mkdir -p {work2} && echo https://example.net > {work2}/.fake-url", check=True)
     started = time.time()
-    lone = hc_json(f"run --bg --cwd {work2} -- sh -lc '\"$HOME/.local/bin/omac-herdr\" start claude-code'").get("address")
+    lone = hc_json(f"run --bg --cwd {work2} -- sh -c '\"$HOME/.local/bin/omac-herdr\" start claude-code'").get("address")
     denied = wait_for(lambda: "RESULT HTTP 000" in remote(f"hc read {lone}"), 40)
     check("without tab labels: denied at once (not after omac's 60 s)", denied and time.time() - started < 40,
           remote(f"hc read {lone}")[-300:])

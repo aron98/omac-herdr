@@ -30,12 +30,22 @@ inside herdr, also when you're attached over SSH.
 
 ## Install
 
-Not on the herdr marketplace yet. Clone the repository and link it:
+**herdr TUI:**
 
 ```sh
-git clone <repository-url> omac-herdr
-herdr plugin link "$PWD/omac-herdr"
+herdr plugin install aron98/omac-herdr
+# then, inside herdr, enable sandboxed restore once:
+herdr plugin action invoke omac-herdr.install-skill
 ```
+
+**Herdr app + Herdr Core:** clone the repository, then run the installer:
+
+```sh
+git clone https://github.com/aron98/omac-herdr.git ~/omac-herdr
+python3 ~/omac-herdr/plugin/install_core.py
+```
+
+For development, link a working copy instead: `herdr plugin link /path/to/omac-herdr`.
 
 > Keep the checkout **outside any directory you run omac agents in**. The launcher refuses to run otherwise,
 > because a sandboxed agent could rewrite the relay that answers its own prompts.
@@ -135,3 +145,7 @@ The short version (full list in [SPEC.md §2](SPEC.md#2-security-invariants)):
 
 Related upstream issue: [TNG/oh-my-agentic-coder#542](https://github.com/TNG/oh-my-agentic-coder/issues/542)
 (`.git/hooks` writable from the sandbox in regular checkouts).
+
+## License
+
+Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).

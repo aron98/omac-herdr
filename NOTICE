@@ -1,0 +1,6 @@
+omac-herdr
+Copyright 2026 The omac-herdr authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+It integrates with omac (https://github.com/TNG/oh-my-agentic-coder, Apache-2.0)
+and herdr (https://herdr.dev); neither is included here.

@@ -450,6 +450,23 @@ def s_click(client: Client):
     if not pos:
         return
     row, col = pos
+
+    def style_of_first_choice():
+        """The styling herdr emitted right before drawing '1)' (latest redraw)."""
+        found = list(re.finditer(rb"\x1b\[" + str(row).encode() + rb";\d+H((?:\x1b\[[0-9;]*m)*) *1\)",
+                                 client.buf))        # inverted lines draw their leading spaces too
+        return found[-1].group(1) if found else None
+    before = style_of_first_choice()
+    client.buf = b""
+    os.write(client.fd, f"\x1b[<35;{col + 4};{row}M".encode())        # pointer moves over the choice
+    client.pump(1.5)
+    hovered = style_of_first_choice()
+    check("hover highlights the choice", hovered is not None and hovered != before,
+          f"before={before!r} hovered={hovered!r}")
+    client.buf = b""
+    os.write(client.fd, f"\x1b[<35;{col + 4};{max(1, row - 6)}M".encode())   # ... and away again
+    client.pump(1.5)
+    check("highlight goes away with the pointer", style_of_first_choice() in (before, None))
     # press and release in one write: the way a terminal may deliver a quick click
     os.write(client.fd, f"\x1b[<0;{col + 4};{row}M\x1b[<0;{col + 4};{row}m".encode())
     check("click allowed the request", wait_for(lambda: "RESULT HTTP 200" in pane_text(pane), 15),

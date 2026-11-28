@@ -3,6 +3,7 @@
 Started by the relay via `plugin.pane.open` with OMAC_HERDR_REQUEST=<request file>,
 normally as a split below the waiting agent. Same controls as the Herdr app:
 
+  hover a choice        highlights it
   click a choice        answer it
   its key (1-9, a, …)   select it; Enter confirms (a stray key never answers)
   Enter alone           omac's default (deny)
@@ -35,9 +36,9 @@ from omac_herdr.relay import answer_path, pid_alive  # noqa: E402
 
 BOLD, DIM, REV, YELLOW, RED, RESET = "\033[1m", "\033[2m", "\033[7m", "\033[33m", "\033[31m", "\033[0m"
 KEYS = "123456789abcdefghijklmnoprstuvwxyz"     # no "q": that cancels
-# Alternate screen, hidden cursor, mouse clicks reported in SGR form (1000 + 1006).
-SCREEN_ON = "\033[?1049h\033[?25l\033[?1000h\033[?1006h"
-SCREEN_OFF = "\033[?1006l\033[?1000l\033[?25h\033[?1049l"
+# Alternate screen, hidden cursor, mouse clicks and movement (1000 + 1003) in SGR form (1006).
+SCREEN_ON = "\033[?1049h\033[?25l\033[?1000h\033[?1003h\033[?1006h"
+SCREEN_OFF = "\033[?1006l\033[?1003l\033[?1000l\033[?25h\033[?1049l"
 _MOUSE = re.compile(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
 
 
@@ -76,15 +77,19 @@ def event_from_chunk(data: bytes) -> "Optional[Tuple[str, object]]":
         return ("key", data.decode(errors="ignore")) if data else None
     if data in (b"\r\n", b"\n\r"):
         return ("key", "\r")
-    # One left-button press, possibly with its release in the same read (terminals and herdr
-    # may deliver both together). Mouse reports only: anything mixed with text is ignored.
+    # Mouse reports only: anything mixed with text is ignored. A left-button press (possibly
+    # with its release or pointer movement in the same read) is a click; pure pointer
+    # movement (button code 35: motion, no button) is a hover at the last position.
     reports = list(_MOUSE.finditer(data))
     if not reports or b"".join(m.group(0) for m in reports) != data:
         return None
-    first = reports[0]
-    if first.group(1) == b"0" and first.group(4) == b"M" and all(
-            m.group(4) == b"m" for m in reports[1:]):
-        return ("click", (int(first.group(2)), int(first.group(3))))
+    presses = [m for m in reports if m.group(4) == b"M" and int(m.group(1)) & 32 == 0]
+    if len(presses) == 1 and presses[0].group(1) == b"0" and all(
+            m is presses[0] or m.group(4) == b"m" or int(m.group(1)) == 35 for m in reports):
+        return ("click", (int(presses[0].group(2)), int(presses[0].group(3))))
+    if all(int(m.group(1)) == 35 and m.group(4) == b"M" for m in reports):
+        last = reports[-1]
+        return ("hover", (int(last.group(2)), int(last.group(3))))
     return None
 
 
@@ -128,6 +133,7 @@ class Screen:
     def __init__(self, req: dict):
         self.req = req
         self.selected: Optional[str] = None
+        self.hover: Optional[int] = None          # screen row under the pointer
         self.rows_of: Dict[int, int] = {}
         self.dirty = True
 
@@ -138,10 +144,12 @@ class Screen:
         for row, text in enumerate(lines, start=1):
             index = self.rows_of.get(row)
             label = self.req["labels"][index] if index is not None else None
-            if label is not None and label == self.selected:
-                text = f"{REV}{text}{RESET}"
-            elif label is not None and label == self.req.get("default"):
+            if label is not None and label == self.req.get("default"):
                 text = f"{text}  {DIM}(default){RESET}"
+            if label is not None and label == self.selected:
+                text = f"{REV}{BOLD}▶{text[1:]}{RESET}"
+            elif row == self.hover and label is not None:
+                text = f"{REV}{text}{RESET}"
             out.append(f"\033[{row};1H{text}")
         sys.stdout.write("".join(out))
         self.dirty = False
@@ -207,6 +215,11 @@ def main() -> int:
             kind, value = event
             if kind == "eof":
                 return 1
+            if kind == "hover":
+                row = value[1] if value[1] in screen.rows_of else None
+                if row != screen.hover:
+                    screen.hover, screen.dirty = row, True
+                continue
             if kind == "click":
                 choice = screen.clicked(value[1])
                 if choice is None:

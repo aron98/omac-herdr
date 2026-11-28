@@ -234,6 +234,10 @@ class AskKeysTests(unittest.TestCase):
         self.assertIsNone(e(b"\x1b[<0;12;7Mclear; rm -rf x"))            # click + injected text
         self.assertEqual(e(b"\x1b[<0;12;7M\x1b[<0;12;7m"), ("click", (12, 7)))   # press + release together
         self.assertIsNone(e(b"\x1b[<0;12;7M\x1b[<0;12;8M"))            # two presses: not one click
+        self.assertEqual(e(b"\x1b[<35;3;9M"), ("hover", (3, 9)))         # pointer movement
+        self.assertEqual(e(b"\x1b[<35;3;9M\x1b[<35;4;10M"), ("hover", (4, 10)))   # last position wins
+        self.assertEqual(e(b"\x1b[<35;3;9M\x1b[<0;3;9M\x1b[<0;3;9m"), ("click", (3, 9)))
+        self.assertIsNone(e(b"\x1b[<35;3;9Mx"))                          # movement + text
 
     def test_layout_maps_rows_to_choices(self):
         req = {"title": "omac: network access", "text": "line\n" * 40, "labels": NET_LABELS,

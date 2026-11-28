@@ -429,7 +429,8 @@ Verified in the spike (§12.7):
 - **Countdown.** Requests carry a `deadline` (created + omac's timeout for that dialog: the network
   `prompt_timeout_secs` from omac's default sandbox profile, 300 s for protected files, otherwise
   60 s). Both decision UIs count down; omac's own timer is what decides.
-- **Same controls in both front ends:** click a choice = answer it; its key (1-9, then a, b, …)
+- **Same controls in both front ends:** hover highlights a choice (TUI: mouse movement reporting,
+  mode 1003, forwarded by herdr); click a choice = answer it; its key (1-9, then a, b, …)
   selects it and Enter confirms; Enter alone = default (deny); Esc/q = cancel. The TUI pane draws
   on the alternate screen at fixed rows and enables SGR mouse reporting, so herdr forwards clicks;
   a left-button press (with or without its release in the same read) is the only multi-byte input

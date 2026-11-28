@@ -1,0 +1,16 @@
+name: approve-me
+type: skill
+version: 0.1.0
+description: e2e test skill whose only route requires the user's approval.
+sidecar:
+  command: ["python3", "scripts/sidecar.py"]
+  mount: approve-me
+  health:
+    path: /status
+  approvals:
+    endpoints:
+      - match: "GET /status"
+        approval: none
+      - match: "GET /ping"
+        approval: required
+        description: "e2e: ping that needs approval"

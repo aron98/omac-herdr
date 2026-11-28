@@ -222,6 +222,12 @@ def check_restore_settings() -> List[Check]:
 
 
 def check_display() -> Optional[Check]:
+    try:
+        mode = core.effective_relay_mode(str(core.load_config()["relay"]), sys.platform, frontends.detect(os.environ))
+    except ValueError:
+        mode = "relay"
+    if mode == "relay":
+        return None          # the launcher gives omac a placeholder display; approvals are relayed
     if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         return Check(WARN, "skill approvals (Linux, no display)",
                      "omac only asks skill-route approvals with a display; without one they are denied. "

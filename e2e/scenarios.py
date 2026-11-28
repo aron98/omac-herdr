@@ -476,8 +476,28 @@ def s_click(client: Client):
           or '"entries": []' in remote("cat ~/.config/omac/sandbox-profiles/default.pages.json"))
 
 
+def s_skill_approval(client: Client):
+    """A skill route that needs approval (omac's radiolist dialog) reaches the decision pane over SSH."""
+    remote("mkdir -p ~/.config/agents/skills && rm -rf ~/.config/agents/skills/approve-me && "
+           "cp -r /opt/fixtures/approve-me ~/.config/agents/skills/ && "
+           "omac register approve-me --global --force >/dev/null 2>&1", check=True)
+    check("test skill registered", "approve-me" in remote("omac list"))
+    workdir = "/home/dev/work/skill-approval"
+    remote(f"rm -rf {workdir}; mkdir -p {workdir} && touch {workdir}/.fake-skill", check=True)
+    pane = api("tab.create", {"cwd": workdir, "focus": False}).get("root_pane", {}).get("pane_id")
+    remote(f"herdr pane run {pane} {shlex.quote('clear; ' + LAUNCH)}")
+    check("approval shown in the decision pane", decide(client, "1", pane, 40), pane_text(pane)[-400:])
+    check("approved skill call succeeded", wait_for(lambda: "SKILL HTTP 200" in pane_text(pane), 20),
+          pane_text(pane)[-400:])
+    text = pane_text(pane)
+    check("omac no longer says approvals are unavailable", "no dialog backend available" not in text, text[-400:])
+    check("placeholder display never reaches the sandbox", "WAYLAND_DISPLAY=- DISPLAY=-" in text,
+          next((l for l in text.splitlines() if "display env" in l), text[-200:]))
+    remote("omac deregister approve-me >/dev/null 2>&1; rm -rf ~/.config/agents/skills/approve-me")
+
+
 SCENARIO_LIMIT = {"doctor": 150, "moved_pane": 150, "resume": 150, "timeout": 180, "queue": 150, "late_attach": 150}
-SCENARIOS = {"click": s_click, "same_agent_queue": s_same_agent_queue, "doctor": s_doctor, "worktree": s_worktree, "resume": s_resume, "moved_pane": s_moved_pane, "action_while_popup": s_action_while_popup, "action_allow": s_action_allow, "deny": s_deny, "late_attach": s_late_attach,
+SCENARIOS = {"skill_approval": s_skill_approval, "click": s_click, "same_agent_queue": s_same_agent_queue, "doctor": s_doctor, "worktree": s_worktree, "resume": s_resume, "moved_pane": s_moved_pane, "action_while_popup": s_action_while_popup, "action_allow": s_action_allow, "deny": s_deny, "late_attach": s_late_attach,
              "queue": s_queue, "timeout": s_timeout}
 
 
@@ -502,7 +522,8 @@ def main(names: list[str]) -> int:
               wait_for(lambda: "running" in remote("herdr status"), 20))
         check("fresh server: nothing restored", not any(pane_states().get(p) == "blocked" for p in pane_states())
               and len(pane_states()) <= 1, str(pane_states()))
-        remote("herdr plugin link /opt/omac-herdr >/dev/null", check=True)
+        remote("herdr plugin uninstall omac-herdr >/dev/null 2>&1; herdr plugin link /opt/omac-herdr >/dev/null",
+               check=True)                         # always test the image's copy, never a GitHub install
         api("workspace.create", {"cwd": "/home/dev/work/repo", "label": "repo", "focus": True})
         client.pump(3)
         for name in names:

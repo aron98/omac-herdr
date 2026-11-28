@@ -70,6 +70,18 @@ class EnvTests(unittest.TestCase):
         self.assertEqual(env["OMAC_HERDR_HARNESS"], "claude-code")
         self.assertEqual(env["OMAC_HERDR_RELAY"], "relay")
 
+    def test_placeholder_display_only_where_needed(self):
+        from unittest import mock
+        with mock.patch.object(core.sys, "platform", "linux"):
+            env = core.launch_env({"PATH": "/usr/bin"}, "claude-code", "relay")
+            self.assertEqual(env["WAYLAND_DISPLAY"], "omac-herdr-relay")
+            self.assertNotIn("DISPLAY", env)           # DISPLAY would reach the sandbox
+            self.assertEqual(core.launch_env({"PATH": "/usr/bin", "DISPLAY": ":0"}, "claude-code", "relay")
+                             .get("WAYLAND_DISPLAY"), None)        # a real display stays as is
+            self.assertNotIn("WAYLAND_DISPLAY", core.launch_env({"PATH": "/usr/bin"}, "claude-code", "observe"))
+        with mock.patch.object(core.sys, "platform", "darwin"):
+            self.assertNotIn("WAYLAND_DISPLAY", core.launch_env({"PATH": "/usr/bin"}, "claude-code", "relay"))
+
     def test_native_mode_leaves_path(self):
         env = core.launch_env({"PATH": "/usr/bin", "OMAC_HERDR_RELAY": "relay"}, "opencode", "native")
         self.assertEqual(env["PATH"], "/usr/bin")

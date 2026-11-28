@@ -274,6 +274,13 @@ def launch_env(base: Mapping[str, str], harness: str, relay_mode: str,
     env["OMAC_HERDR_HARNESS"] = harness              # for the herdr-bridge sidecar (env_passthrough)
     env["OMAC_HERDR_LAUNCHER"] = str(launcher_path())  # sidecar builds resume commands with it
     env["OMAC_HERDR_STATE_DIR"] = str(state_dir())     # sidecar stores its last report there (TUI)
+    if relay_mode == "relay" and sys.platform.startswith("linux") and not (
+            env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
+        # omac only asks skill-route approvals when it thinks a display exists
+        # (netprompt hasDisplay: DISPLAY or WAYLAND_DISPLAY). Our zenity stand-in needs no
+        # display, so give omac a placeholder. WAYLAND_DISPLAY, not DISPLAY: DISPLAY is on
+        # omac's sandbox env allowlist and would reach the agent; WAYLAND_DISPLAY is not.
+        env["WAYLAND_DISPLAY"] = "omac-herdr-relay"
     if relay_mode != "native":
         relay = relay or relay_dir()
         parts = [p for p in env.get("PATH", "").split(os.pathsep) if p and Path(p) != relay]

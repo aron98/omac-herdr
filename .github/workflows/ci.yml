@@ -47,12 +47,32 @@ jobs:
       - name: Unit tests
         run: /usr/bin/python3 -m unittest discover -s tests -v
 
+  unit-wsl:
+    name: unit (windows, WSL Ubuntu 24.04)
+    runs-on: windows-latest
+    steps:
+      - name: Keep LF line endings in the checkout
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          additional-packages: python3 nodejs curl
+      - name: Unit tests inside WSL
+        shell: wsl-bash {0}
+        run: |
+          uname -r                      # WSL version shows here (GitHub runners may only offer WSL 1)
+          python3 --version && node --version
+          cp -r "$PWD" ~/repo && cd ~/repo   # Linux filesystem: no drvfs permission or lock quirks
+          python3 -m unittest discover -s tests -v
+
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [unit-linux, unit-macos]
+    needs: [unit-linux, unit-macos, unit-wsl]
     runs-on: ubuntu-latest
     steps:
       - name: All required jobs passed
         run: |
-          [ "${{ needs.unit-linux.result }}" = success ] && [ "${{ needs.unit-macos.result }}" = success ]
+          [ "${{ needs.unit-linux.result }}" = success ] && [ "${{ needs.unit-macos.result }}" = success ] \
+            && [ "${{ needs.unit-wsl.result }}" = success ]

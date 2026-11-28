@@ -20,9 +20,9 @@ inside herdr, also when you're attached over SSH.
 
 ## Supported
 
-- herdr front ends: the **herdr TUI** (`herdr`, this plugin). Support for the **Herdr app + Herdr Core**
-  (`Herdr.app`, `hc`) as a Herdr mod is designed ([SPEC §12](SPEC.md#12-herdr-app--herdr-core-front-end-design))
-  but not built yet. Until then you can run the TUI inside a Herdr Core terminal.
+- herdr front ends: the **herdr TUI** (`herdr`, this plugin) and the **Herdr app + Herdr Core**
+  (`Herdr.app`, `hc`: run `python3 plugin/install_core.py`, then ⌘⇧P → "omac"). In the Herdr app,
+  sandboxed agents get a "behind bars" icon. See [SPEC §12](SPEC.md#12-herdr-app--herdr-core-front-end-design).
 - Harnesses: **Claude Code** (`claude-code`) and **OpenCode** (`opencode`)
 - Platforms: Linux and macOS (herdr ≥ 0.9.5, omac ≥ 0.14)
 - Approvals: Linux uses relay mode (herdr popups, works over SSH). macOS uses observe mode
@@ -64,10 +64,11 @@ description = "omac: start Claude Code (sandboxed)"
 - **Start an agent:** run `omac-herdr.start-claude` or `omac-herdr.start-opencode`. The agent opens in a new tab (or split, see below) in the focused pane's directory, as
   `omac start <harness>`. In any herdr pane you can also run
   `python3 /path/to/omac-herdr/plugin/launch.py start claude-code`.
-- **Answer decisions:** when omac needs you (network access, skill approvals, protected files), the pane
-  shows **blocked** and a popup appears on your client. Pick a number. Enter selects omac's default (Deny),
-  and `q` cancels. Unanswered decisions are denied when omac's timeout expires. Several decisions queue up,
-  one popup at a time.
+- **Answer decisions:** when omac needs you (network access, skill approvals, protected files), the
+  agent shows **blocked** and a decision pane opens **below that agent, in its own tab**, without taking
+  focus: other agents stay usable. Press the choice's key (1-9, a, b, …). Enter is omac's default (Deny),
+  Esc/q cancels. A countdown shows when omac denies on its own. An agent never has more than one
+  decision pane; its requests come one after the other. Sandboxed agents show as "Claude Code (omac)".
 - **Enable restore:** run `omac-herdr.install-skill` once. It installs the
   herdr-bridge omac skill (plus an OpenCode plugin if OpenCode is present) and runs
   `omac register herdr-bridge --global` in a new tab, so you see what omac registers. Run it again after

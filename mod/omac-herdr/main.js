@@ -11,6 +11,7 @@ import { props, closeOverlay, exec, theme, checking, playSound } from "herdr";
 import * as fs from "fs/promises";
 
 const DIR = "@STATE_DIR@/requests";
+const KEYS = "123456789abcdefghijklmnoprstuvwxyz";   // no "q": that cancels
 const NAME = /^[0-9a-f]{32}\.json$/;
 
 function valid(req) {
@@ -59,6 +60,7 @@ export default class Ask extends View {
     // Never leave a stale dialog open: the relay only opens the dialog when none is showing.
     cx.timer.every(1000, (cx) => {
       if (!this.item || this.busy) return;
+      cx.notify();                                      // the countdown (a clock: data, once a second)
       const id = this.item.id;
       cx.spawn(async (cx) => {
         if (!(await fs.exists(`${DIR}/${id}.json`))) this.next(cx);
@@ -78,7 +80,7 @@ export default class Ask extends View {
         cx.notify();
         return;
       }
-      if (this.item.id !== previous) playSound("blocked");
+      if (this.item.id !== previous) { playSound("blocked"); this.selected = null; }
       cx.notify();
     });
   }
@@ -101,6 +103,14 @@ export default class Ask extends View {
     });
   }
 
+  countdown(t) {
+    const deadline = this.item?.req?.deadline;
+    if (typeof deadline !== "number") return div();
+    const left = Math.max(0, Math.round(deadline - Date.now() / 1000));
+    const color = left <= 10 ? t.blocked : left <= 30 ? t.working : t.dim;
+    return div().text_size(12).font_semibold().text_color(color).child(`⏱ denied in ${left} s`);
+  }
+
   render(cx) {
     const t = theme();
     const req = this.item?.req;
@@ -109,9 +119,11 @@ export default class Ask extends View {
     return v_flex().id("omac-ask").track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (!req) return;
-        if (e.key === "enter") this.answer(req.default ?? "", cx);
-        else if (e.key === "escape") this.answer("", cx);
-        else if (/^[1-9]$/.test(e.key) && labels[Number(e.key) - 1]) this.answer(labels[Number(e.key) - 1], cx);
+        // Keys select, Enter confirms (a stray key never answers); a click answers directly.
+        const index = e.key.length === 1 ? KEYS.indexOf(e.key.toLowerCase()) : -1;
+        if (e.key === "enter") this.answer(this.selected ?? req.default ?? "", cx);
+        else if (e.key === "escape" || e.key === "q") this.answer("", cx);
+        else if (index >= 0 && labels[index]) { this.selected = labels[index]; cx.notify(); }
         else return;
         cx.stop_propagation();
       })
@@ -120,12 +132,16 @@ export default class Ask extends View {
         .child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground)
           .child(req?.title ?? (this.answered ? `Answered: ${this.answered}` : this.loaded ? "omac: no decision waiting" : "omac")))
         .child(div().text_size(11).text_color(t.dim).child("omac sandbox")))
-      .child(div().text_color(t.dim).child(where))
+      .child(h_flex().gap(10)
+        .child(div().flex_1().text_color(t.dim).child(where))
+        .child(this.countdown(t)))
       .child(div().flex_1().min_h(0).overflow_y_scrollbar().text_color(t.muted).child(req?.text ?? ""))
       .child(v_flex().gap(2).children(labels.map((l, i) =>
         h_flex().id(`o${i}`).px(8).py(4).rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
-          .text_color(l === req.default ? t.foreground : t.muted).on_click((_e, cx) => this.answer(l, cx))
-          .child(`${i + 1}) ${l}${l === req.default ? "   (default)" : ""}`))))
-      .child(div().text_size(11).text_color(t.dim).child("1-9 or click · Enter = default (deny) · Esc = cancel (deny)"));
+          .when(l === this.selected, (s) => s.bg(t.selected))
+          .text_color(l === req.default || l === this.selected ? t.foreground : t.muted)
+          .on_click((_e, cx) => this.answer(l, cx))
+          .child(`${KEYS[i] ?? " "}) ${l}${l === req.default ? "   (default)" : ""}`))))
+      .child(div().text_size(11).text_color(t.dim).child("Click, or press its key and Enter · Enter alone = default (deny) · Esc/q = cancel (deny)"));
   }
 }

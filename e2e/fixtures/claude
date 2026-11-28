@@ -35,8 +35,13 @@ if os.path.exists(".fake-clear"):
     print(f"fake-claude: cleared, new session {sid}", flush=True)
     run_hooks(sid, "clear")
 if os.path.exists(".fake-url"):
-    url = open(".fake-url").read().strip()
-    print(f"fake-claude: requesting {url}", flush=True)
-    subprocess.run(["curl", "-s", "-o", "/dev/null", "-w", "RESULT HTTP %{http_code}\n", url])
+    urls = [u.strip() for u in open(".fake-url") if u.strip()]   # several lines: requests in parallel
+    procs = []
+    for url in urls:
+        print(f"fake-claude: requesting {url}", flush=True)
+        fmt = "RESULT HTTP %{http_code}\n" if len(urls) == 1 else f"RESULT {url} HTTP %{{http_code}}\n"
+        procs.append(subprocess.Popen(["curl", "-s", "-o", "/dev/null", "-w", fmt, url]))
+    for proc in procs:
+        proc.wait()
 print("fake-claude: idle", flush=True)
 time.sleep(3600)

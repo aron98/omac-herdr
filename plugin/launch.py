@@ -47,6 +47,17 @@ def pane_terminal(pane_id: str) -> "str | None":
         return None
 
 
+def mark_sandboxed(pane_id: str, harness: str) -> None:
+    """herdr TUI: show the agent as e.g. "Claude Code (omac)" (display-only metadata; herdr
+    draws text, not icons). Herdr Core gets its icon from the pty proxy instead."""
+    name = {"claude-code": "Claude Code (omac)", "opencode": "OpenCode (omac)"}[harness]
+    try:
+        Herdr(timeout=2).call("pane.report_metadata", {"pane_id": pane_id, "source": core.SOURCE,
+                                                       "display_agent": name})
+    except HerdrError:
+        pass
+
+
 def fail(message: str) -> int:
     print(f"omac-herdr: {message}", file=sys.stderr)
     return 2
@@ -124,6 +135,7 @@ def main(argv=None) -> int:
         terminal = pane_terminal(os.environ["HERDR_PANE_ID"])
         if terminal:
             env["OMAC_HERDR_TERMINAL"] = terminal   # stable across pane moves (relay + sidecar)
+        mark_sandboxed(os.environ["HERDR_PANE_ID"], harness)
     os.chdir(workdir)
     env["PWD"] = str(workdir)
     if frontend == frontends.CORE and config.get("core_icons", True):

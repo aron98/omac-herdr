@@ -418,7 +418,26 @@ Verified in the spike (§12.7):
 5. Queueing, timeouts, the reaper and expiry work as in the TUI version. The ask mod answers the oldest pending
    request; the relay re-opens it while its own request is pending and the overlay is closed.
 
-### 12.4a Per-agent decisions and sandbox icons (user feedback)
+### 12.4a Per-agent decisions, countdown and sandbox markers (user feedback, both front ends)
+
+- **One decision pane per agent, in its own tab, without taking focus.** Relays of the same agent
+  queue on a per-agent lock (`agent-<terminal>.lock`), so an agent never has more than one decision
+  pane; different agents each get theirs. herdr TUI: `plugin.pane.open {placement: split,
+  target_pane_id: <agent pane>, direction: down, focus: false}`, with the session-modal popup only as
+  a fallback. Herdr app: `pane.split` plus restoring focus (below).
+- **Countdown.** Requests carry a `deadline` (created + omac's timeout for that dialog: the network
+  `prompt_timeout_secs` from omac's default sandbox profile, 300 s for protected files, otherwise
+  60 s). Both decision UIs count down; omac's own timer is what decides.
+- **Keys select, Enter confirms** (1-9, then a, b, …; Enter alone = default/deny, Esc/q = cancel;
+  a click in the Herdr app answers directly). Input arriving as a burst (paste, or text typed into
+  the pane by a program) is ignored, so injected text can never answer a decision (it once did, in a
+  test: see findings).
+- **Explicit state dir.** The launcher passes `OMAC_HERDR_STATE_DIR` and the relay uses it: omac sets
+  its own `XDG_STATE_HOME` for OpenCode v2, which made the decision UI look in the wrong folder.
+- **Sandboxed agents are marked** in the herdr TUI with the display name "Claude Code (omac)" /
+  "OpenCode (omac)" (`pane.report_metadata display_agent`; the TUI draws text, not icons).
+
+Herdr app details:
 
 - **Decisions don't block the whole app.** The relay splits the decision as a pane **into the
   waiting agent's own tab** (`herdr-app do pane.split {direction: down, pane: <agent pane>, mod:

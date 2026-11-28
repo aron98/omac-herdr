@@ -95,6 +95,13 @@ V = verified by running it, C = read in code/docs, I = inference.
 - V: `herdr-app check` requires a `main.js` in every mod, so palette entries live in the dialog mod's `mod.json`.
 - V: **unit tests running inside a Herdr Core terminal drove the real app** (front-end detection saw `HC_TERMINAL_ID`). Tests now strip `HC_*`/`HERDR_*`/`OMAC_*` first (`tests/_isolate.py`).
 
+### Feedback round (2026-11-28)
+- V/C: OpenCode decisions in Herdr Core were denied with "no decision waiting": omac sets `XDG_STATE_HOME` for OpenCode v2 (`opencode_v2_service.go`), the relay inherited it and wrote requests to another folder. The relay now uses the launcher's `OMAC_HERDR_STATE_DIR`. The herdr TUI had the same latent bug.
+- V: herdr TUI `plugin.pane.open {placement: split, target_pane_id, direction: down, focus: false}` opens the decision next to the agent without taking focus; the response nests the id at `plugin_pane.pane.pane_id`. `pane.report_metadata display_agent` renames the agent in the TUI ("Claude Code (omac)").
+- V: Herdr app `pane.split {mod, props}` takes focus; the relay restores it with `pane.focus`. `herdr-app ls` doesn't list mod panes, so the relay tracks its pane id itself.
+- V: **injected text answered a decision.** A test typed an agent launch command into what it thought was a new agent pane; it was a decision pane, whose single-key input read `a` (= "Deny permanently (*.example.org)") and the trailing newline confirmed it. Fixes: keys only select and Enter confirms; input arriving as a burst (pasted or typed by a program) is ignored; the e2e suite checks that no permanent network rule was learned. The test now uses `tab.create`'s returned pane id.
+- V: e2e runs must never overlap (two runs drove the same server and produced misleading failures).
+
 ## Claude / OpenCode hooks
 - C: claude `--settings <file-or-json>` loads extra settings (so hooks don't need to be written to `~/.claude`). omac passes args after `--` to the harness.
 - C: herdr's official claude hook no-ops without `HERDR_ENV`/`HERDR_SOCKET_PATH`/`HERDR_PANE_ID` (all stripped in the sandbox).

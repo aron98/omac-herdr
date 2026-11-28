@@ -199,5 +199,50 @@ class PaneFlagTests(unittest.TestCase):
         self.assertEqual(herdr.calls[-1][1]["pane_id"], "w1:p2")
 
 
+class AskKeysTests(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugin"))
+        import ask
+        self.ask = ask
+        self.req = {"labels": NET_LABELS, "default": "Deny once"}
+
+    def test_keys_select_enter_confirms(self):
+        step = self.ask.step
+        self.assertEqual(step(self.req, None, "4"), ("Allow permanently (this host)", None))   # only selects
+        self.assertEqual(step(self.req, "Allow once", "\r"), ("Allow once", "Allow once"))
+        self.assertEqual(step(self.req, None, "\r"), (None, "Deny once"))                   # default
+        self.assertEqual(step(self.req, "Allow once", "q"), ("Allow once", ""))              # cancel
+        self.assertEqual(step(self.req, None, "\x1b"), (None, ""))
+        self.assertEqual(step(self.req, None, "a"), (NET_LABELS[9], None))                  # 10th
+        self.assertEqual(step(self.req, "x", "z"), ("x", None))                              # ignored
+
+    def test_bursts_are_ignored(self):
+        k = self.ask.key_from_chunk
+        self.assertEqual(k(b"1"), "1")
+        self.assertEqual(k(b"\r"), "\r")
+        self.assertEqual(k(b"\x1b"), "\x1b")                            # Esc alone
+        self.assertIsNone(k(b"clear; python3 launch.py start claude-code\n"))   # injected text
+        self.assertIsNone(k(b"a\n"))                                     # even short bursts
+        self.assertIsNone(k(b"\x1b[A"))                                  # arrow key
+
+    def test_countdown(self):
+        import time
+        self.assertIn("denies in 42 s", self.ask.countdown({"deadline": time.time() + 42}))
+        self.assertIn("denies in 0 s", self.ask.countdown({"deadline": time.time() - 5}))
+        self.assertEqual(self.ask.countdown({}), "")
+
+
+class TimeoutTests(unittest.TestCase):
+    def test_dialog_timeouts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prof = Path(tmp) / ".config" / "omac" / "sandbox-profiles"
+            prof.mkdir(parents=True)
+            self.assertEqual(relay.omac_network_timeout(Path(tmp)), 60)
+            (prof / "default.json").write_text(json.dumps({"network": {"network_prompt": {"prompt_timeout_secs": 90}}}))
+            self.assertEqual(relay.omac_network_timeout(Path(tmp)), 90)
+        self.assertEqual(relay.dialog_timeout("omac: protected files created"), 300)
+        self.assertEqual(relay.dialog_timeout("omac: approve sidecar request"), 60)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -27,7 +27,7 @@ E2E = os.path.dirname(os.path.abspath(__file__))
 SSH = os.path.join(E2E, "ssh.sh")
 TARGET = f"ssh://dev@127.0.0.1:{os.environ.get('E2E_PORT', '2222')}"
 LAUNCH = "python3 /opt/omac-herdr/plugin/launch.py start claude-code"
-PROMPT_MARKER = "Enter alone = default"
+PROMPT_MARKER = "Press a key to select"
 ANSI = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-B]|\x1b\][^\x07]*\x07|\x1b[=>]")
 
 
@@ -139,10 +139,11 @@ def new_pane(url: str | None, name: str = "") -> str:
     """New tab in its own workdir whose fake claude requests `url` (read from ./.fake-url).
     With url=None the fake makes no request (no decision popup)."""
     workdir = "/home/dev/work/" + (name or re.sub(r"[^a-z0-9]+", "-", (url or "quiet").split("//")[-1]))
-    remote(f"mkdir -p {workdir}" + (f" && echo {shlex.quote(url)} > {workdir}/.fake-url" if url else ""), check=True)
-    before = set(pane_states())
-    api("tab.create", {"cwd": workdir, "focus": False})   # focus would steal popup input
-    pane = wait_for(lambda: next(iter(set(pane_states()) - before), None), 10)
+    remote(f"mkdir -p {workdir}" + (f" && printf '%s\\n' {shlex.quote(url)} > {workdir}/.fake-url" if url else ""),
+           check=True)
+    # Use the id tab.create returns: diffing pane lists once picked a decision pane that opened
+    # at the same moment, and the launch command was typed into it.
+    pane = api("tab.create", {"cwd": workdir, "focus": False}).get("root_pane", {}).get("pane_id")
     remote(f"herdr pane run {pane} {shlex.quote('clear; ' + LAUNCH)}")
     return pane
 
@@ -157,6 +158,33 @@ def popup_open() -> bool:
     return "ask" in remote("pgrep -f 'plugin/ask[.]py' >/dev/null && echo ask || true")
 
 
+def decision_panes(agent_pane: str | None = None) -> list:
+    """Decision panes (plugin panes run in the plugin dir), optionally only in the agent's tab."""
+    panes = api("pane.list").get("panes", [])
+    tab = next((p.get("tab_id") for p in panes if p["pane_id"] == agent_pane), None)
+    return [p for p in panes if p.get("cwd") == "/opt/omac-herdr" and (tab is None or p.get("tab_id") == tab)]
+
+
+def decide(client: Client, key: str, agent_pane: str, timeout: float = 40) -> bool:
+    """Act like the user: go to the agent's tab, focus its decision pane, press one key."""
+    found = wait_for(lambda: decision_panes(agent_pane), timeout)
+    if not found:
+        return False
+    dp = found[0]
+    api("tab.focus", {"tab_id": dp["tab_id"]})
+    api("plugin.pane.focus", {"pane_id": dp["pane_id"]})
+    client.buf = b""
+    client.pump(1)
+    client.wait_text(PROMPT_MARKER, 10)
+    client.pump(1)                                  # let the countdown line draw
+    client.seen = client.screen()                   # what the user saw before pressing the key
+    if key not in ("\r", "\x1b"):
+        client.type(key)                            # select (one key press at a time, like a person)
+        client.pump(0.4)
+    client.type("\r" if key != "\x1b" else key)   # Enter confirms
+    return True
+
+
 # ------------------------------------------------------------------ scenarios
 def s_action_allow(client: Client):
     """Plugin action opens a tab, omac starts claude-code, decision answered in the popup."""
@@ -167,11 +195,16 @@ def s_action_allow(client: Client):
     check("action opened a new pane", pane, str(pane_states()))
     if not pane:
         return
-    shown = client.wait_text(PROMPT_MARKER, 40)
-    check("popup shown on remote client", shown, pane_text(pane)[-400:])
+    found = wait_for(lambda: decision_panes(pane), 40)
+    check("decision pane opened in the agent's tab", found, pane_text(pane)[-400:])
+    check("decision pane did not take focus", found and not found[0].get("focused"), str(found))
     check("pane blocked while waiting", pane_states().get(pane) == "blocked", str(pane_states()))
     check("agent detected as claude", agents().get(pane) == "claude", str(agents()))
-    client.type("1\r")
+    shown_as = json.dumps(api("pane.get", {"pane_id": pane}))
+    check("shown as sandboxed (display name)", "Claude Code (omac)" in shown_as, shown_as[:300])
+    answered = decide(client, "1", pane)
+    check("countdown shown in the decision pane", answered and "denies in" in getattr(client, "seen", ""),
+          getattr(client, "seen", "")[-300:])
     ok = wait_for(lambda: "RESULT HTTP 200" in pane_text(pane), 15)
     check("allow once -> request succeeded", ok, pane_text(pane)[-300:])
     check("pane released after answer", wait_for(lambda: pane_states().get(pane) != "blocked", 10),
@@ -180,8 +213,7 @@ def s_action_allow(client: Client):
 
 def s_deny(client: Client):
     pane = new_pane("https://example.net")
-    check("popup shown", client.wait_text(PROMPT_MARKER, 40), pane_text(pane)[-300:])
-    client.type("\r")                                   # Enter = default = Deny once
+    check("decision pane shown", decide(client, "\r", pane), pane_text(pane)[-300:])   # Enter = Deny once
     check("default (deny) -> request refused",
           wait_for(lambda: "RESULT HTTP 000" in pane_text(pane), 15), pane_text(pane)[-300:])
 
@@ -194,8 +226,7 @@ def s_late_attach(client: Client):
     time.sleep(5)
     late = Client()
     try:
-        check("popup appears after attach", late.wait_text(PROMPT_MARKER, 30))
-        late.type("1\r")
+        check("decision pane there after attach", decide(late, "1", pane, 30))
         check("answer after late attach works",
               wait_for(lambda: "RESULT HTTP 200" in pane_text(pane), 15), pane_text(pane)[-300:])
     finally:
@@ -204,11 +235,12 @@ def s_late_attach(client: Client):
 
 def s_timeout(client: Client):
     pane = new_pane("https://example.edu")
-    check("popup shown", client.wait_text(PROMPT_MARKER, 40))
+    check("decision pane shown", wait_for(lambda: decision_panes(pane), 40))
     print("    (waiting out omac's 60 s timeout)")
     refused = wait_for(lambda: "RESULT HTTP" in pane_text(pane), 90, 2)
     check("omac denied on timeout", refused and "RESULT HTTP 000" in pane_text(pane), pane_text(pane)[-300:])
-    check("stale popup closed itself", wait_for(lambda: not popup_open(), 10), remote("pgrep -fa ask.py"))
+    check("stale decision pane closed itself", wait_for(lambda: not decision_panes(pane) and not popup_open(), 10),
+          remote("pgrep -fa ask.py"))
     check("pane released after timeout", wait_for(lambda: pane_states().get(pane) != "blocked", 15),
           str(pane_states()))
     check("no pending requests left",
@@ -221,30 +253,46 @@ def s_queue(client: Client):
     b = new_pane("https://www.example.org")
     both = wait_for(lambda: pane_states().get(a) == "blocked" and pane_states().get(b) == "blocked", 30)
     check("both panes blocked", both, str(pane_states()))
-    for i in (1, 2):
-        shown = client.wait_text(PROMPT_MARKER, 30)
-        check(f"popup {i} shown", shown)
-        client.type("1\r")
+    both_panes = wait_for(lambda: decision_panes(a) and decision_panes(b), 30)
+    check("each agent has its own decision pane at the same time", both_panes)
+    check("agent a answered", decide(client, "1", a))
+    check("agent b answered", decide(client, "1", b))
     done = wait_for(lambda: "RESULT HTTP 200" in pane_text(a) and "RESULT HTTP 200" in pane_text(b), 20)
-    check("both requests answered in sequence", done, pane_text(a)[-120:] + " | " + pane_text(b)[-120:])
+    check("both requests allowed", done, pane_text(a)[-120:] + " | " + pane_text(b)[-120:])
+
+
+def s_same_agent_queue(client: Client):
+    """One agent, two requests at once: never more than one decision pane for it."""
+    pane = new_pane("https://example.org\nhttps://www.example.org", name="two-requests")
+    seen_max = 0
+    first = wait_for(lambda: decision_panes(pane), 40)
+    for _ in range(6):
+        seen_max = max(seen_max, len(decision_panes(pane)))
+        time.sleep(0.5)
+    check("one decision pane for the agent", first and seen_max == 1, f"max panes seen: {seen_max}")
+    check("first request answered", decide(client, "1", pane))
+    nxt = wait_for(lambda: decision_panes(pane), 20)
+    check("second request follows in a pane", nxt)
+    check("second request answered", decide(client, "1", pane))
+    done = wait_for(lambda: pane_text(pane).count("HTTP 200") >= 2, 20)
+    check("both requests allowed", done, pane_text(pane)[-300:])
 
 
 def s_action_while_popup(client: Client):
     """Our start action must not steal keyboard input from an open decision popup."""
     focus_repo()
     pane = new_pane("https://example.org")
-    check("popup shown", client.wait_text(PROMPT_MARKER, 40), pane_text(pane)[-300:])
+    check("decision pane shown", wait_for(lambda: decision_panes(pane), 40), pane_text(pane)[-300:])
     before = set(pane_states())
     api("plugin.action.invoke", {"plugin_id": "omac-herdr", "action_id": "start-claude"})
     new = wait_for(lambda: next(iter(set(pane_states()) - before), None), 15)
     check("action opened a pane while popup open", new)
     client.pump(2)
-    client.type("1\r")
-    check("answer still reached the popup", wait_for(lambda: "RESULT HTTP 200" in pane_text(pane), 15),
+    check("first agent's decision answered", decide(client, "1", pane))
+    check("answer reached the first agent", wait_for(lambda: "RESULT HTTP 200" in pane_text(pane), 15),
           pane_text(pane)[-200:])
-    if new:  # the new agent's own decision comes next in the queue
-        check("queued popup for the new agent", client.wait_text(PROMPT_MARKER, 30))
-        client.type("6\r")
+    if new:  # the new agent got its own decision pane
+        check("new agent's decision pane", decide(client, "6", new, 30))
 
 
 def sidecar_reported(session_id: str) -> bool:
@@ -334,8 +382,7 @@ def s_moved_pane(client: Client):
     check("agent started a new session after the move", cleared, pane_text(moved)[-300:])
     blocked = wait_for(lambda: pane_states().get(moved) == "blocked", 30)
     check("blocked flag on the moved pane", blocked, str(pane_states()))
-    check("popup shown", client.wait_text(PROMPT_MARKER, 30))
-    client.type("1\r")
+    check("decision pane next to the moved agent", decide(client, "1", moved, 30))
     check("answer reached the moved agent", wait_for(lambda: "RESULT HTTP 200" in pane_text(moved), 15),
           pane_text(moved)[-200:])
     check("moved pane released", wait_for(lambda: pane_states().get(moved) != "blocked", 10), str(pane_states()))
@@ -377,7 +424,7 @@ def s_worktree(client: Client):
 
 
 SCENARIO_LIMIT = {"doctor": 150, "moved_pane": 150, "resume": 150, "timeout": 180, "queue": 150, "late_attach": 150}
-SCENARIOS = {"doctor": s_doctor, "worktree": s_worktree, "resume": s_resume, "moved_pane": s_moved_pane, "action_while_popup": s_action_while_popup, "action_allow": s_action_allow, "deny": s_deny, "late_attach": s_late_attach,
+SCENARIOS = {"same_agent_queue": s_same_agent_queue, "doctor": s_doctor, "worktree": s_worktree, "resume": s_resume, "moved_pane": s_moved_pane, "action_while_popup": s_action_while_popup, "action_allow": s_action_allow, "deny": s_deny, "late_attach": s_late_attach,
              "queue": s_queue, "timeout": s_timeout}
 
 
@@ -388,6 +435,7 @@ def reset() -> None:
            "herdr status 2>/dev/null | grep -q 'status: running' || break; sleep 0.2; done; sleep 1; "
            "pkill -f 'omac [s]tart|omac [c]ontinue'; pkill -f '[f]ake-claude|bin/[c]laude'; "
            "rm -rf ~/.local/state/herdr/plugins/omac-herdr/requests ~/work/example* ~/work/mover "
+           "~/.config/omac/sandbox-profiles/default.pages.json "
            "~/.local/state/herdr/plugins/omac-herdr/sessions "
            "~/.config/herdr/session.json ~/.config/herdr/session-snapshots")
 
@@ -424,6 +472,9 @@ def main(names: list[str]) -> int:
                 client.pump(5)
     finally:
         client.close()
+    learned = remote("cat ~/.config/omac/sandbox-profiles/default.pages.json 2>/dev/null")
+    check("no permanent network rule was learned (no stray keys)", '"entries": []' in learned or not learned.strip()
+          or '"entries"' not in learned, learned[:300])
     failed = [r for r in results if not r[1]]
     print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
     return 1 if failed else 0

@@ -194,6 +194,27 @@ def answer_path(request_file: Path) -> Path:
     return request_file.with_name(request_file.name + ".answer")
 
 
+def omac_network_timeout(home: Optional[Path] = None) -> int:
+    """omac's network prompt timeout from the default sandbox profile (60 s if unset)."""
+    path = (home or Path.home()) / ".config" / "omac" / "sandbox-profiles" / "default.json"
+    try:
+        value = json.loads(path.read_text())["network"]["network_prompt"]["prompt_timeout_secs"]
+        return int(value) if int(value) > 0 else 60
+    except (OSError, ValueError, KeyError, TypeError):
+        return 60
+
+
+def dialog_timeout(title: str) -> int:
+    """How long omac waits for this dialog before it denies (for the countdown only;
+    omac's own timer is what counts). Titles from omac internal/netprompt, approver,
+    protected_watch."""
+    if title.startswith("omac: protected file"):
+        return 300
+    if title == "omac: network access":
+        return omac_network_timeout()
+    return 60
+
+
 def relay_decision(dialog: Dialog, env=os.environ, poll: float = 0.5) -> Optional[str]:
     """Show `dialog` in the front end's decision UI and wait for the answer. Returns a label
     from dialog.labels, or None (= Cancel/deny). Blocks until answered; omac's own timeout
@@ -209,21 +230,28 @@ def relay_decision(dialog: Dialog, env=os.environ, poll: float = 0.5) -> Optiona
     req = {"id": uuid.uuid4().hex, "frontend": fe.kind, "title": dialog.title, "text": dialog.text,
            "labels": dialog.labels, "default": dialog.default, "harness": env.get("OMAC_HERDR_HARNESS"),
            "workdir": env.get("PWD"), "relay_pid": os.getpid(), "created": time.time()}
+    req["deadline"] = req["created"] + dialog_timeout(dialog.title)
     flag.block(dialog.title)                       # before writing: Core saves the agent's status here
     req.update(fe.request_fields(flag))
     req_file = requests / f"{req['id']}.json"
     write_json_atomic(req_file, req)
     start_reaper(req_file)
     fe.notify(dialog.title, f"{fe.label(flag) or 'omac'}: decision waiting")
-    lock_path = state / "popup.lock"
+    # One decision UI per agent: relays of the same agent queue on that agent's lock and
+    # show their requests one after the other. The app-wide dialog (Core, agents without a
+    # pane) uses one shared lock held only around check-and-open (mod.open toggles).
+    lock_name, hold = fe.ask_lock()
     try:
-        with open(lock_path, "w") as lock:
-            if fe.hold_lock_while_waiting:         # TUI: one modal popup at a time, queue on the lock
+        with open(state / f"{lock_name}.lock", "w") as lock:
+            if hold:
                 _acquire(lock, poll, flag)
             while not answer_path(req_file).exists():
-                if fe.hold_lock_while_waiting:
+                if hold:
+                    had = getattr(fe, "ask_pane", None)
                     fe.ensure_ask(req_file)
-                else:                              # Core: lock only around check-and-open (mod.open toggles)
+                    if getattr(fe, "ask_pane", None) and not had:
+                        fe.remember_ask(req_file)
+                else:
                     _acquire(lock, poll, flag)
                     try:
                         had = getattr(fe, "ask_pane", None)

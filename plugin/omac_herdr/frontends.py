@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -58,6 +59,22 @@ def for_env(env: Mapping[str, str]):
     return None
 
 
+def _state_dir(env: Mapping[str, str], default) -> Path:
+    """The launcher passes the state dir explicitly (OMAC_HERDR_STATE_DIR): omac may change
+    XDG_STATE_HOME for the harness (OpenCode v2), and the relay inherits omac's environment.
+    A mismatch made the decision UI look in the wrong folder and deny."""
+    value = env.get("OMAC_HERDR_STATE_DIR", "")
+    if os.path.isabs(value):
+        path = Path(value)
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return path
+    return default()
+
+
+def _lock_key(value: Optional[str]) -> str:
+    return "agent-" + re.sub(r"[^A-Za-z0-9_-]", "_", value or "unknown")[:64]
+
+
 def _log(message: str) -> None:
     print(f"omac-herdr relay: {message}", file=sys.stderr)
 
@@ -65,15 +82,18 @@ def _log(message: str) -> None:
 # ================================================================ herdr TUI
 class Tui:
     kind = TUI
-    hold_lock_while_waiting = True
 
     def __init__(self, env: Mapping[str, str]):
         self.env = env
         self.herdr = Herdr(env.get("HERDR_SOCKET_PATH"))
         self.opened = False
+        self.ask_pane: Optional[str] = None
 
     def state_dir(self) -> Path:
-        return core.state_dir()
+        return _state_dir(self.env, core.state_dir)
+
+    def ask_lock(self) -> "tuple[str, bool]":
+        return _lock_key(self.env.get("OMAC_HERDR_TERMINAL") or self.env.get("HERDR_PANE_ID")), True
 
     def check(self) -> None:
         self.herdr.call("ping")     # unreachable herdr: deny at once instead of waiting out omac
@@ -100,12 +120,28 @@ class Tui:
             return pane
 
     def ensure_ask(self, req_file: Path) -> bool:
-        """Open the herdr popup once. Raises HerdrError('unreachable') if herdr is gone."""
+        """Open the decision once: as a split below the agent's pane, without taking focus,
+        so nothing else in herdr is blocked (the agent shows `blocked`); as the session-modal
+        popup only if the agent's pane can't be found. Raises HerdrError('unreachable')."""
         if self.opened:
             return True
+        env = {"OMAC_HERDR_REQUEST": str(req_file)}
+        pane = TuiFlag(self.herdr, self.env.get("OMAC_HERDR_TERMINAL"), self.env.get("HERDR_PANE_ID"), "").pane
+        if pane:
+            try:
+                result = self.herdr.call("plugin.pane.open", {
+                    "plugin_id": core.PLUGIN_ID, "entrypoint": "ask", "placement": "split",
+                    "target_pane_id": pane, "direction": "down", "focus": False, "env": env})
+                self.ask_pane = ((result.get("plugin_pane") or {}).get("pane") or {}).get("pane_id")
+                self.opened = True
+                return True
+            except HerdrError as exc:
+                if exc.code == "unreachable":
+                    raise
+                _log(f"split failed, using the popup: {exc}")
         try:
             self.herdr.call("plugin.pane.open", {"plugin_id": core.PLUGIN_ID, "entrypoint": "ask",
-                                                 "placement": "popup", "env": {"OMAC_HERDR_REQUEST": str(req_file)}})
+                                                 "placement": "popup", "env": env})
             self.opened = True
         except HerdrError as exc:
             if exc.code == "unreachable":
@@ -115,7 +151,13 @@ class Tui:
         return self.opened
 
     def close_ask(self) -> None:
-        pass                       # the popup closes itself
+        """ask.py exits (closing its pane) when answered or expired; this is a safety net."""
+        if self.ask_pane:
+            try:
+                self.herdr.call("plugin.pane.close", {"pane_id": self.ask_pane})
+            except HerdrError:
+                pass               # already gone: the normal case
+            self.ask_pane = None
 
     def remember_ask(self, req_file: Path) -> None:
         pass
@@ -197,7 +239,6 @@ def osc7501(status: Optional[dict]) -> str:
 
 class Core:
     kind = CORE
-    hold_lock_while_waiting = False
     RETRY_SECONDS = 1.5
 
     def __init__(self, env: Mapping[str, str]):
@@ -209,7 +250,13 @@ class Core:
         self.ask_pane: Optional[str] = None      # our decision pane in the agent's tab
 
     def state_dir(self) -> Path:
-        return core.core_state_dir()
+        return _state_dir(self.env, core.core_state_dir)
+
+    def ask_lock(self) -> "tuple[str, bool]":
+        self._agent_pane = self.agent_pane()
+        if self._agent_pane:
+            return _lock_key(self.terminal), True      # one decision pane per agent at a time
+        return "popup", False                          # app-wide dialog: lock only around opening
 
     def check(self) -> None:
         if not self.terminal or not self.hc:
@@ -276,7 +323,7 @@ class Core:
         """Show the decision as a pane in the agent's own tab: nothing else is blocked, and
         the agent's blocked status (!) points the user there. pane.split takes focus, so
         put the user's focus back where it was."""
-        pane = self.agent_pane()
+        pane = getattr(self, "_agent_pane", None) or self.agent_pane()
         if not pane:
             return False
         focused = self.app_json("status").get("focused_pane")

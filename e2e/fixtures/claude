@@ -34,6 +34,13 @@ if os.path.exists(".fake-clear"):
     sid = str(uuid.uuid4())
     print(f"fake-claude: cleared, new session {sid}", flush=True)
     run_hooks(sid, "clear")
+print(f"fake-claude: display env WAYLAND_DISPLAY={os.environ.get('WAYLAND_DISPLAY', '-')} "
+      f"DISPLAY={os.environ.get('DISPLAY', '-')}", flush=True)
+if os.path.exists(".fake-skill"):          # call a skill route that requires approval
+    base = os.environ.get("OMAC_APPROVE_ME_BASE") or os.environ.get("OMAC_G_APPROVE_ME_BASE", "")
+    print(f"fake-claude: calling skill {base}/ping", flush=True)
+    subprocess.run(["curl", "-s", "-o", "/dev/null", "-w", "SKILL HTTP %{http_code}\n",
+                    "-H", f"X-Omac-Facade-Token: {os.environ.get('OMAC_FACADE_TOKEN', '')}", f"{base}/ping"])
 if os.path.exists(".fake-url"):
     urls = [u.strip() for u in open(".fake-url") if u.strip()]   # several lines: requests in parallel
     procs = []

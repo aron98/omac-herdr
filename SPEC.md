@@ -149,8 +149,8 @@ Rules:
 - `zenity --notification|--info|…` calls (omac's "a decision is waiting" alerts) are swallowed,
   because the relay already notifies.
 - **Linux skill-route approvals** only use zenity when `DISPLAY`/`WAYLAND_DISPLAY` is set
-  (`hasDisplay()`). Phase 1 must verify whether setting a placeholder `DISPLAY` for omac is safe
-  (§10 Q2). Until then those approvals return `503 approval-unavailable` over SSH.
+  (`hasDisplay()`). Without a display the launcher sets a placeholder `WAYLAND_DISPLAY` for omac
+  (Q2), so these approvals are relayed too, also over SSH.
 
 ### 4.3 State and session reporting (G4)
 
@@ -312,7 +312,7 @@ plugin/omac_herdr/frontends/  (planned, §12) TUI and Core adapters for relay/si
 | # | Question | Plan |
 |---|---|---|
 | Q1 | Relay mode on macOS (parsing AppleScript `choose from list`) for macOS-over-SSH? | Deferred. Nobody SSHes into Macs in our use case. |
-| Q2 | Is a placeholder `DISPLAY` for omac safe on Linux (needed for skill-route approvals)? Does it leak into the sandbox (allowlist) or confuse other tools? | Test in phase 1. Alternative: an upstream omac issue for a non-GUI chooser. |
+| Q2 | ~~Placeholder display for skill-route approvals on Linux?~~ | Resolved: in relay mode without a display, the launcher sets `WAYLAND_DISPLAY=omac-herdr-relay` for omac. omac's `hasDisplay` accepts it; unlike `DISPLAY` it is not on omac's sandbox env allowlist, so it never reaches the agent (e2e-verified). |
 | Q3 | ~~How to load the OpenCode hook~~ | Resolved: installed into `~/.config/opencode/plugins/` by `install-skill` (no supported alternative; see §4.3). |
 | Q4 | Reporting `working`/`idle` takes lifecycle authority from screen detection. Report only the session, or state too? | Decided: session only. No `/state` route. |
 | Q5 | ~~Is `HERDR_PANE_ID` stable across moves?~~ | Resolved: no. Resolve by `terminal_id` (§4.2). |

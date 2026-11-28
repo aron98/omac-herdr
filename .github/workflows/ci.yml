@@ -1,0 +1,78 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-linux:
+    name: unit (ubuntu, python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Manifest and executables
+        run: |
+          python -c "import tomllib; tomllib.load(open('herdr-plugin.toml', 'rb'))"
+          test -x relay/zenity && test -x relay/osascript
+      - name: Unit tests (incl. OpenCode hook via node)
+        run: python -m unittest discover -s tests -v
+
+  unit-macos:
+    name: unit (macos, system python)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Python version (oldest supported is 3.9)
+        run: /usr/bin/python3 --version
+      - name: Compile everything with the system Python
+        run: /usr/bin/python3 -m compileall -q plugin skill tests e2e/scenarios.py
+      - name: Unit tests
+        run: /usr/bin/python3 -m unittest discover -s tests -v
+
+  unit-wsl:
+    name: unit (windows, WSL Ubuntu 24.04)
+    runs-on: windows-latest
+    steps:
+      - name: Keep LF line endings in the checkout
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          additional-packages: python3 nodejs curl
+      - name: Unit tests inside WSL
+        shell: wsl-bash {0}
+        run: |
+          uname -r                      # WSL version shows here (GitHub runners may only offer WSL 1)
+          python3 --version && node --version
+          cp -r "$PWD" ~/repo && cd ~/repo   # Linux filesystem: no drvfs permission or lock quirks
+          python3 -m unittest discover -s tests -v
+
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [unit-linux, unit-macos, unit-wsl]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All required jobs passed
+        run: |
+          [ "${{ needs.unit-linux.result }}" = success ] && [ "${{ needs.unit-macos.result }}" = success ] \
+            && [ "${{ needs.unit-wsl.result }}" = success ]

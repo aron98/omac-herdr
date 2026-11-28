@@ -12,6 +12,7 @@ COPY herdr-plugin.toml /opt/omac-herdr/
 COPY plugin /opt/omac-herdr/plugin
 COPY relay /opt/omac-herdr/relay
 COPY skill /opt/omac-herdr/skill
+COPY e2e/fixtures/approve-me /opt/fixtures/approve-me
 RUN chmod -R a+rX /opt/omac-herdr && chown -R dev:dev /home/dev && chmod 700 /home/dev/.ssh \
     && cd /home/dev/work/repo \
     && echo https://example.org > .fake-url && chown dev:dev .fake-url \

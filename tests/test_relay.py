@@ -225,6 +225,30 @@ class AskKeysTests(unittest.TestCase):
         self.assertIsNone(k(b"a\n"))                                     # even short bursts
         self.assertIsNone(k(b"\x1b[A"))                                  # arrow key
 
+    def test_clicks(self):
+        e = self.ask.event_from_chunk
+        self.assertEqual(e(b"\x1b[<0;12;7M"), ("click", (12, 7)))      # left press
+        self.assertIsNone(e(b"\x1b[<0;12;7m"))                          # release
+        self.assertIsNone(e(b"\x1b[<64;12;7M"))                         # wheel
+        self.assertIsNone(e(b"\x1b[<2;12;7M"))                          # right button
+        self.assertIsNone(e(b"\x1b[<0;12;7Mclear; rm -rf x"))            # click + injected text
+        self.assertEqual(e(b"\x1b[<0;12;7M\x1b[<0;12;7m"), ("click", (12, 7)))   # press + release together
+        self.assertIsNone(e(b"\x1b[<0;12;7M\x1b[<0;12;8M"))            # two presses: not one click
+
+    def test_layout_maps_rows_to_choices(self):
+        req = {"title": "omac: network access", "text": "line\n" * 40, "labels": NET_LABELS,
+               "default": "Deny once", "harness": "claude-code", "workdir": "/w"}
+        lines, rows_of = self.ask.layout(req, 100, 24)
+        self.assertEqual(len(rows_of), len(NET_LABELS))
+        self.assertLessEqual(len(lines), 24 - 1)                         # status line stays visible
+        for row, index in rows_of.items():
+            self.assertIn(NET_LABELS[index], lines[row - 1])
+        screen = self.ask.Screen(req)
+        screen.rows_of = rows_of
+        first_row = min(rows_of)
+        self.assertEqual(screen.clicked(first_row), NET_LABELS[0])
+        self.assertIsNone(screen.clicked(1))                             # the title is not a choice
+
     def test_countdown(self):
         import time
         self.assertIn("denies in 42 s", self.ask.countdown({"deadline": time.time() + 42}))

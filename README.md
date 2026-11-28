@@ -66,8 +66,8 @@ description = "omac: start Claude Code (sandboxed)"
   `python3 /path/to/omac-herdr/plugin/launch.py start claude-code`.
 - **Answer decisions:** when omac needs you (network access, skill approvals, protected files), the
   agent shows **blocked** and a decision pane opens **below that agent, in its own tab**, without taking
-  focus: other agents stay usable. Press the choice's key (1-9, a, b, …). Enter is omac's default (Deny),
-  Esc/q cancels. A countdown shows when omac denies on its own. An agent never has more than one
+  focus: other agents stay usable. Click a choice to answer it, or press its key (1-9, a, b, …) and Enter. Enter alone is
+  omac's default (Deny), Esc/q cancels. Same controls in the herdr TUI and the Herdr app. A countdown shows when omac denies on its own. An agent never has more than one
   decision pane; its requests come one after the other. Sandboxed agents show as "Claude Code (omac)".
 - **Enable restore:** run `omac-herdr.install-skill` once. It installs the
   herdr-bridge omac skill (plus an OpenCode plugin if OpenCode is present) and runs

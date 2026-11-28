@@ -429,8 +429,11 @@ Verified in the spike (§12.7):
 - **Countdown.** Requests carry a `deadline` (created + omac's timeout for that dialog: the network
   `prompt_timeout_secs` from omac's default sandbox profile, 300 s for protected files, otherwise
   60 s). Both decision UIs count down; omac's own timer is what decides.
-- **Keys select, Enter confirms** (1-9, then a, b, …; Enter alone = default/deny, Esc/q = cancel;
-  a click in the Herdr app answers directly). Input arriving as a burst (paste, or text typed into
+- **Same controls in both front ends:** click a choice = answer it; its key (1-9, then a, b, …)
+  selects it and Enter confirms; Enter alone = default (deny); Esc/q = cancel. The TUI pane draws
+  on the alternate screen at fixed rows and enables SGR mouse reporting, so herdr forwards clicks;
+  a left-button press (with or without its release in the same read) is the only multi-byte input
+  accepted. Input arriving as a burst (paste, or text typed into
   the pane by a program) is ignored, so injected text can never answer a decision (it once did, in a
   test: see findings).
 - **Explicit state dir.** The launcher passes `OMAC_HERDR_STATE_DIR` and the relay uses it: omac sets

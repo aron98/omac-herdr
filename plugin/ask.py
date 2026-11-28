@@ -1,31 +1,44 @@
 """herdr pane/popup: show one omac decision and write back the chosen label (SPEC §4.2).
 
 Started by the relay via `plugin.pane.open` with OMAC_HERDR_REQUEST=<request file>,
-normally as a split below the waiting agent. A choice's key (1-9, then a, b, …) selects it
-and Enter confirms, so one stray key can never e.g. allow a host permanently. Enter with
-nothing selected = omac's default (deny); Esc/q = cancel (deny). A countdown shows when omac will
-deny on its own. Exits by itself when the request is answered elsewhere or its relay
-died (omac timed out), so no stale pane is left behind.
+normally as a split below the waiting agent. Same controls as the Herdr app:
+
+  click a choice        answer it
+  its key (1-9, a, …)   select it; Enter confirms (a stray key never answers)
+  Enter alone           omac's default (deny)
+  Esc / q               cancel (deny)
+
+Input that arrives as a burst (pasted, or typed into the pane by a program) is ignored.
+A countdown shows when omac will deny on its own. The pane exits by itself when the
+request is answered elsewhere or its relay died (omac timed out).
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import select
+import shutil
+import signal
 import sys
 import termios
 import textwrap
 import time
 import tty
 from pathlib import Path
+from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
 
 from omac_herdr import core                    # noqa: E402
 from omac_herdr.relay import answer_path, pid_alive  # noqa: E402
 
-BOLD, DIM, YELLOW, RED, RESET = "\033[1m", "\033[2m", "\033[33m", "\033[31m", "\033[0m"
+BOLD, DIM, REV, YELLOW, RED, RESET = "\033[1m", "\033[2m", "\033[7m", "\033[33m", "\033[31m", "\033[0m"
 KEYS = "123456789abcdefghijklmnoprstuvwxyz"     # no "q": that cancels
+# Alternate screen, hidden cursor, mouse clicks reported in SGR form (1000 + 1006).
+SCREEN_ON = "\033[?1049h\033[?25l\033[?1000h\033[?1006h"
+SCREEN_OFF = "\033[?1006l\033[?1000l\033[?25h\033[?1049l"
+_MOUSE = re.compile(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
 
 
 def load_request() -> "tuple[Path, dict] | None":
@@ -41,19 +54,7 @@ def load_request() -> "tuple[Path, dict] | None":
         return None
 
 
-def render(req: dict) -> None:
-    width = max(40, min(100, os.get_terminal_size(sys.stdout.fileno()).columns - 2)) if sys.stdout.isatty() else 80
-    who = " · ".join(x for x in (req.get("harness"), req.get("workdir")) if x)
-    print(f"{BOLD}{req['title']}{RESET}  {DIM}{who}{RESET}")
-    for line in req.get("text", "").splitlines():
-        print(textwrap.fill(line, width) if line.strip() else "")
-    print()
-    for i, label in enumerate(req["labels"][: len(KEYS)]):
-        mark = f"  {DIM}(default){RESET}" if label == req.get("default") else ""
-        print(f"  {BOLD}{KEYS[i]}{RESET}) {label}{mark}")
-    print(f"\n{DIM}Press a key to select, Enter to confirm. Enter alone = default (deny) · Esc/q = cancel (deny).{RESET}")
-
-
+# ---------------------------------------------------------------- input
 def step(req: dict, selected: "str | None", key: str) -> "tuple[str | None, str | None]":
     """Apply one key. Returns (selected, decided): decided is the final label, "" for
     cancel, or None while still choosing. Keys only select; Enter confirms."""
@@ -67,6 +68,32 @@ def step(req: dict, selected: "str | None", key: str) -> "tuple[str | None, str 
     return selected, None
 
 
+def event_from_chunk(data: bytes) -> "Optional[Tuple[str, object]]":
+    """("key", k), ("click", (x, y)) or None. Exactly one key press or one left-button
+    press is accepted; bursts (paste, text typed by a program), other escape sequences,
+    releases and wheel events are ignored."""
+    if len(data) == 1:
+        return ("key", data.decode(errors="ignore")) if data else None
+    if data in (b"\r\n", b"\n\r"):
+        return ("key", "\r")
+    # One left-button press, possibly with its release in the same read (terminals and herdr
+    # may deliver both together). Mouse reports only: anything mixed with text is ignored.
+    reports = list(_MOUSE.finditer(data))
+    if not reports or b"".join(m.group(0) for m in reports) != data:
+        return None
+    first = reports[0]
+    if first.group(1) == b"0" and first.group(4) == b"M" and all(
+            m.group(4) == b"m" for m in reports[1:]):
+        return ("click", (int(first.group(2)), int(first.group(3))))
+    return None
+
+
+def key_from_chunk(data: bytes) -> "str | None":
+    event = event_from_chunk(data)
+    return event[1] if event and event[0] == "key" else None
+
+
+# ---------------------------------------------------------------- drawing
 def countdown(req: dict) -> str:
     deadline = req.get("deadline")
     if not isinstance(deadline, (int, float)):
@@ -76,26 +103,70 @@ def countdown(req: dict) -> str:
     return f"{color}⏱ omac denies in {left} s{RESET}"
 
 
-def read_key(timeout: float) -> "str | None":
-    """One key press, or None. Input that arrives as a burst (several characters at once:
-    pasted, or typed into the pane by a program such as `herdr pane run`) is ignored as a
-    whole: a decision must come from a person pressing keys (verified: injected text once
-    selected and confirmed "Deny permanently")."""
+def layout(req: dict, cols: int, rows: int) -> "Tuple[List[str], Dict[int, int]]":
+    """Lines to draw (top to bottom, one per screen row) and {screen row (1-based): label
+    index}. Choices and the status line always fit; the question text is shortened."""
+    width = max(20, cols - 2)
+    labels = req["labels"][: len(KEYS)]
+    who = " · ".join(x for x in (req.get("harness"), req.get("workdir")) if x)
+    head = [f"{BOLD}{req['title']}{RESET}  {DIM}{who}{RESET}"]
+    body: List[str] = []
+    for line in req.get("text", "").splitlines():
+        body.extend(textwrap.wrap(line, width) or [""])
+    room = max(0, rows - len(head) - len(labels) - 3)        # blank before choices, blank + status after
+    if len(body) > room:
+        body = body[: max(0, room - 1)] + ([f"{DIM}…{RESET}"] if room else [])
+    lines = head + body + [""]
+    rows_of: Dict[int, int] = {}
+    for i, label in enumerate(labels):
+        rows_of[len(lines) + 1] = i
+        lines.append(f"  {KEYS[i]}) {label[: max(10, width - 6)]}")
+    return lines, rows_of
+
+
+class Screen:
+    def __init__(self, req: dict):
+        self.req = req
+        self.selected: Optional[str] = None
+        self.rows_of: Dict[int, int] = {}
+        self.dirty = True
+
+    def draw(self) -> None:
+        cols, rows = shutil.get_terminal_size((80, 24))
+        lines, self.rows_of = layout(self.req, cols, rows)
+        out = ["\033[H\033[2J"]
+        for row, text in enumerate(lines, start=1):
+            index = self.rows_of.get(row)
+            label = self.req["labels"][index] if index is not None else None
+            if label is not None and label == self.selected:
+                text = f"{REV}{text}{RESET}"
+            elif label is not None and label == self.req.get("default"):
+                text = f"{text}  {DIM}(default){RESET}"
+            out.append(f"\033[{row};1H{text}")
+        sys.stdout.write("".join(out))
+        self.dirty = False
+        self.status()
+
+    def status(self, note: str = "") -> None:
+        _, rows = shutil.get_terminal_size((80, 24))
+        hint = f"{DIM}click · key + Enter · Enter = default (deny) · Esc = cancel{RESET}"
+        pick = f"  {BOLD}→ {self.selected}{RESET} {DIM}(Enter){RESET}" if self.selected else ""
+        sys.stdout.write(f"\033[{rows};1H\033[K{note or countdown(self.req)}{pick}   {hint}")
+        sys.stdout.flush()
+
+    def clicked(self, y: int) -> "str | None":
+        index = self.rows_of.get(y)
+        return self.req["labels"][index] if index is not None else None
+
+
+def read_event(timeout: float):
     ready, _, _ = select.select([sys.stdin], [], [], timeout)
     if not ready:
         return None
     data = os.read(sys.stdin.fileno(), 256)
     if not data:
-        return "\x04"
-    return key_from_chunk(data)
-
-
-def key_from_chunk(data: bytes) -> "str | None":
-    if len(data) == 1:
-        return data.decode(errors="ignore") or None
-    if data in (b"\r\n", b"\n\r"):
-        return "\r"
-    return None              # burst, paste or an escape sequence (arrows etc.): not a decision
+        return ("eof", None)
+    return event_from_chunk(data)
 
 
 def write_answer(path: Path, choice: str) -> None:
@@ -113,36 +184,49 @@ def main() -> int:
         print("omac-herdr: no pending decision.")
         return 1
     path, req = loaded
-    render(req)
-    interactive = sys.stdin.isatty()
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
     saved = termios.tcgetattr(sys.stdin) if interactive else None
+    screen = Screen(req)
     if interactive:
-        tty.setcbreak(sys.stdin.fileno())          # one key, no Enter needed, no echo
-    selected = None
+        tty.setcbreak(sys.stdin.fileno())          # one key at a time, no echo
+        sys.stdout.write(SCREEN_ON)
+        signal.signal(signal.SIGWINCH, lambda *_: setattr(screen, "dirty", True))
     try:
         while True:
-            alive = path.exists() and pid_alive(int(req.get("relay_pid", 0)))
-            if not alive:
-                print(f"\r\033[K{DIM}This request expired (omac timed out and denied it).{RESET}")
+            if not (path.exists() and pid_alive(int(req.get("relay_pid", 0)))):
+                screen.status(f"{DIM}This request expired (omac timed out and denied it).{RESET}")
                 time.sleep(1.5)
                 return 0
-            pick = f"   {BOLD}→ {selected}{RESET} {DIM}(Enter to confirm){RESET}" if selected else ""
-            print(f"\r\033[K{countdown(req)}{pick}", end="", flush=True)
-            key = read_key(0.5)
-            if key is None:
+            if screen.dirty:
+                screen.draw()
+            else:
+                screen.status()
+            event = read_event(0.5)
+            if event is None:
                 continue
-            if key == "\x04":                       # EOF
+            kind, value = event
+            if kind == "eof":
                 return 1
-            selected, choice = step(req, selected, key)
-            if choice is None:
-                continue
+            if kind == "click":
+                choice = screen.clicked(value[1])
+                if choice is None:
+                    continue
+            else:
+                selected, choice = step(req, screen.selected, value)
+                if selected != screen.selected:
+                    screen.selected, screen.dirty = selected, True
+                if choice is None:
+                    continue
             if not path.exists() or not pid_alive(int(req.get("relay_pid", 0))):
                 continue                            # expired meanwhile: the loop reports it
             write_answer(path, choice)
-            print(f"\r\033[K{BOLD}{choice or 'Cancelled (deny)'}{RESET}")
+            screen.status(f"{BOLD}{choice or 'Cancelled (deny)'}{RESET}")
+            time.sleep(0.4)
             return 0
     finally:
         if saved is not None:
+            sys.stdout.write(SCREEN_OFF)
+            sys.stdout.flush()
             termios.tcsetattr(sys.stdin, termios.TCSADRAIN, saved)
 
 

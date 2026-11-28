@@ -423,8 +423,44 @@ def s_worktree(client: Client):
     check("no agent auto-started", not new_agents, str(new_agents))
 
 
+def screen_position(client: Client, text: bytes):
+    """Where herdr drew `text` on the client's screen, as (row, col). herdr positions each
+    word with its own cursor move (ESC[row;colH), optionally followed by styling."""
+    pattern = rb"\x1b\[(\d+);(\d+)H(?:\x1b\[[0-9;]*m)*" + re.escape(text)
+    matches = list(re.finditer(pattern, client.buf))
+    if not matches:
+        return None
+    m = matches[-1]
+    return int(m.group(1)), int(m.group(2))
+
+
+def s_click(client: Client):
+    """A real mouse click (as the outer terminal sends it) on a choice answers the decision."""
+    pane = new_pane("https://example.com", name="click-me")
+    found = wait_for(lambda: decision_panes(pane), 40)
+    check("decision pane shown", found)
+    if not found:
+        return
+    api("tab.focus", {"tab_id": found[0]["tab_id"]})       # make the agent's tab visible
+    client.buf = b""
+    client.pump(2)
+    pos = screen_position(client, b"1)")      # the first choice's key: "1) Allow once" (unique, unlike
+                                                # "Allow", which five choices contain)
+    check("choice located on the client screen", pos, client.screen()[-400:])
+    if not pos:
+        return
+    row, col = pos
+    # press and release in one write: the way a terminal may deliver a quick click
+    os.write(client.fd, f"\x1b[<0;{col + 4};{row}M\x1b[<0;{col + 4};{row}m".encode())
+    check("click allowed the request", wait_for(lambda: "RESULT HTTP 200" in pane_text(pane), 15),
+          pane_text(pane)[-300:])
+    check("it answered the clicked choice (Allow once, nothing stored)",
+          '"entries"' not in remote("cat ~/.config/omac/sandbox-profiles/default.pages.json 2>/dev/null")
+          or '"entries": []' in remote("cat ~/.config/omac/sandbox-profiles/default.pages.json"))
+
+
 SCENARIO_LIMIT = {"doctor": 150, "moved_pane": 150, "resume": 150, "timeout": 180, "queue": 150, "late_attach": 150}
-SCENARIOS = {"same_agent_queue": s_same_agent_queue, "doctor": s_doctor, "worktree": s_worktree, "resume": s_resume, "moved_pane": s_moved_pane, "action_while_popup": s_action_while_popup, "action_allow": s_action_allow, "deny": s_deny, "late_attach": s_late_attach,
+SCENARIOS = {"click": s_click, "same_agent_queue": s_same_agent_queue, "doctor": s_doctor, "worktree": s_worktree, "resume": s_resume, "moved_pane": s_moved_pane, "action_while_popup": s_action_while_popup, "action_allow": s_action_allow, "deny": s_deny, "late_attach": s_late_attach,
              "queue": s_queue, "timeout": s_timeout}
 
 

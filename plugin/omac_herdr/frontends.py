@@ -253,6 +253,8 @@ class Core:
         return _state_dir(self.env, core.core_state_dir)
 
     def ask_lock(self) -> "tuple[str, bool]":
+        if self.remote:
+            return _lock_key(self.terminal), True      # one decision terminal per agent at a time
         self._agent_pane = self.agent_pane()
         if self._agent_pane:
             return _lock_key(self.terminal), True      # one decision pane per agent at a time
@@ -261,9 +263,30 @@ class Core:
     def check(self) -> None:
         if not self.terminal or not self.hc:
             raise RuntimeError("not inside a Herdr Core terminal (no HC_TERMINAL_ID or hc)")
-        if not self.app:
-            # Decisions are shown by the Herdr app on this machine. Remote machines are not supported yet.
-            raise RuntimeError("herdr-app not found on this machine: cannot show decisions here")
+        if not self.app and not self.tab_labels():
+            # A remote machine (WSL, SSH server): the decision opens as a terminal in the
+            # agent's tab, which needs the tab labels the Herdr app puts on its terminals.
+            raise RuntimeError("no herdr-app here and the agent's terminal has no tab labels: "
+                               "cannot show the decision")
+
+    @property
+    def remote(self) -> bool:
+        """No Herdr app on this machine: the agent runs on a machine the app reaches through
+        Herdr Core (`hc machine add`, e.g. WSL or an SSH server)."""
+        return not self.app
+
+    def tab_labels(self) -> Dict[str, str]:
+        if not hasattr(self, "_labels"):
+            out = run([self.hc, "get", self.terminal, "--json"], timeout=5)
+            try:
+                labels = json.loads(out).get("labels") or {}
+            except ValueError:
+                labels = {}
+            self._labels = {k: v for k, v in labels.items()
+                            if k in ("herdr.space", "herdr.tab") and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(v))}
+            if len(self._labels) != 2:
+                self._labels = {}
+        return self._labels
 
     def flag(self, request: Optional[dict] = None) -> "CoreFlag":
         return CoreFlag(self.hc, self.terminal, tty_path())
@@ -333,10 +356,27 @@ class Core:
             run([self.app, "do", "pane.focus", "--pane", focused], timeout=5)
         return bool(self.ask_pane)
 
+    def open_ask_terminal(self, req_file: Path) -> bool:
+        """Remote machine: run the terminal decision UI (ask.py, the same one as in the herdr
+        TUI) as a Herdr Core terminal in the agent's tab. The tab labels make the app show it
+        there as a pane; it doesn't take focus (verified). It reads the request locally."""
+        argv = [self.hc, "run", "--bg", "--json", "--no-parent", "--cwd", str(core.plugin_root())]
+        for key, value in self.tab_labels().items():
+            argv += ["--label", f"{key}={value}"]
+        argv += ["--", sys.executable, str(core.plugin_root() / "plugin" / "ask.py"),
+                 "--request", str(req_file), "--state-dir", str(self.state_dir())]
+        try:
+            self.ask_pane = "hc:" + json.loads(run(argv, timeout=10)).get("address", "")
+        except ValueError:
+            return False
+        return self.ask_pane != "hc:"
+
     def close_ask(self) -> None:
-        if self.ask_pane:
+        if self.ask_pane and self.ask_pane.startswith("hc:"):
+            close_hc_terminal(self.hc, self.ask_pane[3:])
+        elif self.ask_pane:
             run([self.app, "do", "pane.close", "--pane", self.ask_pane], timeout=5)
-            self.ask_pane = None
+        self.ask_pane = None
 
     def ensure_ask(self, req_file: Path) -> bool:
         """Prefer a decision pane in the agent's tab; fall back to the app-wide dialog
@@ -344,6 +384,11 @@ class Core:
         hold the lock so two relays can't toggle it shut)."""
         if self.ask_pane:
             return True
+        if self.remote:
+            if time.time() - self.last_open >= self.RETRY_SECONDS:
+                self.last_open = time.time()
+                return self.open_ask_terminal(req_file)
+            return False
         if time.time() - self.last_open >= self.RETRY_SECONDS and self.split_ask(req_file):
             return True
         if self.overlay_open():
@@ -357,13 +402,21 @@ class Core:
     @staticmethod
     def reap(request: dict) -> None:
         app = shutil.which("herdr-app")
-        pane = request.get("ask_pane")
-        if app and isinstance(pane, str) and pane.isalnum():
-            run([app, "do", "pane.close", "--pane", pane], timeout=5)
         hc = shutil.which("hc")
+        pane = request.get("ask_pane")
+        if hc and isinstance(pane, str) and pane.startswith("hc:") and re.fullmatch(r"t[0-9a-z]{1,12}", pane[3:]):
+            close_hc_terminal(hc, pane[3:])
+        elif app and isinstance(pane, str) and pane.isalnum():
+            run([app, "do", "pane.close", "--pane", pane], timeout=5)
         if hc and request.get("terminal"):
             CoreFlag(hc, request["terminal"], request.get("tty"), saved=request.get("saved"),
                      ours=request.get("ours")).release()
+
+
+def close_hc_terminal(hc: str, address: str) -> None:
+    """End our decision terminal (it normally exits by itself) and remove it."""
+    run([hc, "kill", address], timeout=5)
+    run([hc, "rm", address], timeout=5)
 
 
 def tty_path() -> Optional[str]:

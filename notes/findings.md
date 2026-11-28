@@ -102,6 +102,13 @@ V = verified by running it, C = read in code/docs, I = inference.
 - V: **injected text answered a decision.** A test typed an agent launch command into what it thought was a new agent pane; it was a decision pane, whose single-key input read `a` (= "Deny permanently (*.example.org)") and the trailing newline confirmed it. Fixes: keys only select and Enter confirms; input arriving as a burst (pasted or typed by a program) is ignored; the e2e suite checks that no permanent network rule was learned. The test now uses `tab.create`'s returned pane id.
 - V: e2e runs must never overlap (two runs drove the same server and produced misleading failures).
 
+### Remote machines (2026-11-28)
+- V (live, Herdr app on macOS): a terminal started with `hc run --no-parent --label herdr.space=<id> --label herdr.tab=<id>` (the labels the app puts on its own terminals) appears as a pane in that tab, and focus doesn't move. `terminal.keep` alone doesn't add those labels.
+- C: the Herdr app and Herdr Core exist for Windows (x86_64); WSL is added as a machine with `hc machine add --via 'wsl.exe -d Ubuntu -e sh -c' --name wsl`. From the app's side WSL is a remote machine, like an SSH server.
+- V (e2e, headless Herdr Core 0.1.22 in the Linux container): an agent started in a labelled terminal through the portable palette command is flagged blocked; the relay (no herdr-app on that machine) opens `ask.py` as a terminal with the same labels; `hc keys` answers it; the terminal closes, the status clears, no requests remain. An agent without tab labels is denied at once.
+- V (CI): GitHub's Windows runners provide WSL 2 (`6.18.58.1-microsoft-standard-WSL2`); Ubuntu 24.04's Node 18 loads a bare `.js` as CommonJS.
+- V: with `PATH=/usr/bin:/bin` the `omac-herdr` wrapper still finds python3 and Homebrew's omac (it adds the usual install dirs). A login `/bin/sh` on macOS wouldn't read `~/.zprofile`, so the entries use plain `sh -c`.
+
 ## Claude / OpenCode hooks
 - C: claude `--settings <file-or-json>` loads extra settings (so hooks don't need to be written to `~/.claude`). omac passes args after `--` to the harness.
 - C: herdr's official claude hook no-ops without `HERDR_ENV`/`HERDR_SOCKET_PATH`/`HERDR_PANE_ID` (all stripped in the sandbox).

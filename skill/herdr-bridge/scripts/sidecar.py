@@ -193,7 +193,8 @@ def report_with_retry(call, params: dict, attempts: int = 30, delay: float = 1.0
         try:
             pane = current_pane(call, terminal, params["pane_id"])
             call("pane.report_agent_session", {**params, "pane_id": pane})
-            log(f"reported session for pane {pane} (resume={'resume_argv' in params})")
+            log(f"reported session {params.get('agent_session_id')} for pane {pane} "
+                f"(resume={'resume_argv' in params})")
             remember(terminal, params)
             return True
         except PaneGone:

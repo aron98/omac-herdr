@@ -253,6 +253,17 @@ class AskKeysTests(unittest.TestCase):
         self.assertEqual(screen.clicked(first_row), NET_LABELS[0])
         self.assertIsNone(screen.clicked(1))                             # the title is not a choice
 
+    def test_request_from_args(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            req = Path(tmp) / "requests" / ("b" * 32 + ".json")
+            req.parent.mkdir()
+            req.write_text(json.dumps({"title": "t", "labels": ["x"]}))
+            path, data = self.ask.load_request(["--request", str(req), "--state-dir", tmp])
+            self.assertEqual(data["title"], "t")
+            outside = Path(tmp) / "other.json"
+            outside.write_text("{}")
+            self.assertIsNone(self.ask.load_request(["--request", str(outside), "--state-dir", tmp]))
+
     def test_countdown(self):
         import time
         self.assertIn("denies in 42 s", self.ask.countdown({"deadline": time.time() + 42}))

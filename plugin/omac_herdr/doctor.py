@@ -81,9 +81,13 @@ def check_core() -> List[Check]:
     checks = []
     _, out = run(["hc", "--version"]) if shutil.which("hc") else (1, "")
     checks.append(Check(OK if out else FAIL, "Herdr Core (hc)", out or "hc not on PATH"))
+    wrapper = Path.home() / ".local" / "bin" / "omac-herdr"
+    ok = wrapper.is_file() and install.WRAPPER_MARK in wrapper.read_text(errors="ignore")
+    checks.append(Check(OK if ok else WARN, "omac-herdr command", str(wrapper) if ok else "missing",
+                        "" if ok else "python3 " + str(core.plugin_root() / "plugin" / "install_core.py") + " --agent"))
     if not shutil.which("herdr-app"):
-        checks.append(Check(WARN, "Herdr app", "herdr-app not on PATH: decisions can't be shown on this machine",
-                            "run agents on the machine where the Herdr app runs"))
+        checks.append(Check(INFO, "Herdr app", "not on this machine: an agent machine (WSL or SSH server). "
+                            "Decisions open as a terminal in the agent's tab in the Herdr app."))
         return checks
     code, _ = run(["herdr-app", "status"])
     checks.append(Check(OK if code == 0 else WARN, "Herdr app", "window running" if code == 0 else

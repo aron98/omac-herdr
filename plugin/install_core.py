@@ -1,15 +1,21 @@
 """Install omac-herdr for Herdr Core + the Herdr app (Herdr Core has no plugin system).
 
-  python3 plugin/install_core.py
+  python3 plugin/install_core.py            # this machine: app part if the Herdr app is here, agent part
+                                            # too (except on Windows: agents run inside WSL)
+  python3 plugin/install_core.py --app      # only the app part (mod, programs.json)
+  python3 plugin/install_core.py --agent    # only the agent part (command, skill, omac registration)
 
-Installs the Herdr app mods (command palette entries and the decision dialog), the
-herdr-bridge omac skill and the OpenCode hook, then runs `omac register herdr-bridge
---global --force` in this terminal so you see what omac registers. Run it again after
-updating omac-herdr.
+App part (the machine running the Herdr app): the mod (command palette entries, decision
+dialog) and programs.json entries with the sandbox icons.
+Agent part (every machine agents run on: this computer, WSL, an SSH server added with
+`hc machine add`): the `omac-herdr` command in ~/.local/bin, the herdr-bridge omac skill,
+the OpenCode hook, then `omac register herdr-bridge --global --force` in this terminal so
+you see what omac registers. Run it again after updating omac-herdr.
 """
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -19,21 +25,42 @@ sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
 from omac_herdr import core, install  # noqa: E402
 
 
-def main() -> int:
+def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    unknown = [a for a in argv if a not in ("--app", "--agent")]
+    if unknown:
+        print(__doc__, file=sys.stderr)
+        return 2
+    has_app = bool(shutil.which("herdr-app"))
+    windows = os.name == "nt"          # the Herdr app on Windows; agents (and omac) run inside WSL
+    app = "--app" in argv or (not argv and has_app)
+    agent = "--agent" in argv or (not argv and not windows)
     problem = core.relay_placement_problem(Path("/nonexistent-workdir"))
     if problem:
         print(f"omac-herdr: {problem}", file=sys.stderr)
         return 2
     try:
-        for note in install.install_core_mods() + install.install_programs() + install.install_skill():
+        notes = []
+        if app:
+            notes += install.install_core_mods() + install.install_programs()
+        if agent:
+            notes += install.install_wrapper() + install.install_skill()
+        for note in notes:
             print(f"omac-herdr: {note}")
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"omac-herdr: install failed: {exc}", file=sys.stderr)
         return 1
+    if not agent:
+        return 0
+    if not shutil.which("omac"):
+        print("omac-herdr: omac is not installed on this machine; install it, then run this again.", file=sys.stderr)
+        return 1
     print("omac-herdr: registering the herdr-bridge skill with omac …")
     code = subprocess.call(["omac", "register", core.SKILL_NAME, "--global", "--force"])
     if code == 0:
-        print("\nomac-herdr: done. In the Herdr app, open the command palette and search for \"omac\".")
+        where = "the command palette (⌘⇧P / Ctrl+Shift+P): search \"omac\"" if app or has_app else \
+            "the Herdr app on your computer: its omac palette entries now work in spaces on this machine"
+        print(f"\nomac-herdr: done. Use {where}.")
     return code
 
 

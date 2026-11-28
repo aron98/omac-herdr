@@ -17,6 +17,9 @@ RUN chmod -R a+rX /opt/omac-herdr && chown -R dev:dev /home/dev && chmod 700 /ho
     && cd /home/dev/work/repo \
     && echo https://example.org > .fake-url && chown dev:dev .fake-url \
     && su dev -c 'git init -q && git -c user.name=dev -c user.email=dev@example.invalid commit -q --allow-empty -m init'
+# Herdr Core for the remote-machine scenarios (the official installer checks the download's hash).
+RUN su dev -c 'curl -fsSL https://releases.herdr.dev/core/install.sh | sh' \
+    && ln -sf "$(su dev -c 'command -v hc || ls ~/.local/bin/hc')" /usr/local/bin/hc && hc --version
 RUN printf 'PasswordAuthentication no\nPermitRootLogin no\n' >> /etc/ssh/sshd_config
 EXPOSE 22
 CMD ["/usr/sbin/sshd", "-D", "-e"]

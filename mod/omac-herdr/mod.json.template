@@ -2,15 +2,63 @@
   "place": "none",
   "title": "omac decision",
   "focusable": true,
-  "overlay": { "kind": "dialog", "width": 640, "height": 480 },
+  "overlay": {
+    "kind": "dialog",
+    "width": 640,
+    "height": 480
+  },
   "palette": [
-    { "title": "omac: start Claude Code (sandboxed)", "command": "tab.new", "group": "omac",
-      "args": { "argv": ["python3", "@ROOT@/plugin/launch.py", "start", "claude-code"] }, "words": "agent sandbox claude" },
-    { "title": "omac: start OpenCode (sandboxed)", "command": "tab.new", "group": "omac",
-      "args": { "argv": ["python3", "@ROOT@/plugin/launch.py", "start", "opencode"] }, "words": "agent sandbox opencode" },
-    { "title": "omac: resume the last sandboxed session in this folder", "command": "tab.new", "group": "omac",
-      "args": { "argv": ["python3", "@ROOT@/plugin/launch.py", "resume", "--last"] }, "words": "agent sandbox resume restore" },
-    { "title": "omac: doctor", "command": "tab.new", "group": "omac",
-      "args": { "argv": ["python3", "@ROOT@/plugin/doctor.py"] }, "words": "omac herdr check" }
+    {
+      "title": "omac: start Claude Code (sandboxed)",
+      "command": "tab.new",
+      "group": "omac",
+      "args": {
+        "argv": [
+          "sh",
+          "-lc",
+          "\"$HOME/.local/bin/omac-herdr\" start claude-code"
+        ]
+      },
+      "words": "agent sandbox claude"
+    },
+    {
+      "title": "omac: start OpenCode (sandboxed)",
+      "command": "tab.new",
+      "group": "omac",
+      "args": {
+        "argv": [
+          "sh",
+          "-lc",
+          "\"$HOME/.local/bin/omac-herdr\" start opencode"
+        ]
+      },
+      "words": "agent sandbox opencode"
+    },
+    {
+      "title": "omac: resume the last sandboxed session in this folder",
+      "command": "tab.new",
+      "group": "omac",
+      "args": {
+        "argv": [
+          "sh",
+          "-lc",
+          "\"$HOME/.local/bin/omac-herdr\" resume --last"
+        ]
+      },
+      "words": "agent sandbox resume restore"
+    },
+    {
+      "title": "omac: doctor",
+      "command": "tab.new",
+      "group": "omac",
+      "args": {
+        "argv": [
+          "sh",
+          "-lc",
+          "\"$HOME/.local/bin/omac-herdr\" doctor"
+        ]
+      },
+      "words": "omac herdr check"
+    }
   ]
 }

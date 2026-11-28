@@ -47,7 +47,7 @@ class ProgramsTests(unittest.TestCase):
             self.assertEqual(data["shells"], ["xonsh"])
             entry = data["programs"]["omac-claude-code"]
             self.assertEqual(entry["match"], ["omac-claude-code"])
-            self.assertEqual(entry["run"][2:], ["start", "claude-code"])
+            self.assertEqual(entry["run"], ["sh", "-lc", '"$HOME/.local/bin/omac-herdr" start claude-code'])
             self.assertTrue((ROOT / "mod" / "omac-herdr" / Path(entry["icon"]).name).is_file())
 
     def test_refuses_broken_file(self):
@@ -57,6 +57,37 @@ class ProgramsTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 install.install_programs(Path(tmp))
             self.assertEqual((Path(tmp) / "programs.json").read_text(), "{broken")
+
+
+class WrapperTests(unittest.TestCase):
+    def test_wrapper_installs_and_dispatches(self):
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            install.install_wrapper(Path(tmp))
+            wrapper = Path(tmp) / "omac-herdr"
+            self.assertTrue(wrapper.stat().st_mode & 0o111)
+            out = subprocess.run([str(wrapper), "bogus"], capture_output=True, text=True)
+            self.assertEqual(out.returncode, 2)
+            self.assertIn("usage: omac-herdr", out.stderr)
+            out = subprocess.run([str(wrapper), "start", "--help"], capture_output=True, text=True)
+            self.assertIn("omac-herdr launch", out.stdout + out.stderr)
+
+    def test_never_overwrites_a_foreign_file(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "omac-herdr").write_text("#!/bin/sh\necho mine\n")
+            with self.assertRaises(RuntimeError):
+                install.install_wrapper(Path(tmp))
+            self.assertIn("mine", (Path(tmp) / "omac-herdr").read_text())
+
+    def test_palette_runs_the_portable_command(self):
+        import json
+        mod = json.loads(install.render_mod("omac-herdr")["mod.json"])
+        for entry in mod["palette"]:
+            argv = entry["args"]["argv"]
+            self.assertEqual(argv[:2], ["sh", "-lc"])
+            self.assertTrue(argv[2].startswith('"$HOME/.local/bin/omac-herdr" '), argv)
 
 
 class RewriterTests(unittest.TestCase):

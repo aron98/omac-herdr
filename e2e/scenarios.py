@@ -35,7 +35,7 @@ class ScenarioTimeout(Exception):
     pass
 
 
-def remote(cmd: str, check: bool = False, timeout: float = 30) -> str:
+def remote(cmd: str, check: bool = False, timeout: float = 30) -> str:  # noqa: C901
     try:
         out = subprocess.run([SSH, cmd], capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -496,8 +496,69 @@ def s_skill_approval(client: Client):
     remote("omac deregister approve-me >/dev/null 2>&1; rm -rf ~/.config/agents/skills/approve-me")
 
 
-SCENARIO_LIMIT = {"doctor": 150, "moved_pane": 150, "resume": 150, "timeout": 180, "queue": 150, "late_attach": 150}
-SCENARIOS = {"skill_approval": s_skill_approval, "click": s_click, "same_agent_queue": s_same_agent_queue, "doctor": s_doctor, "worktree": s_worktree, "resume": s_resume, "moved_pane": s_moved_pane, "action_while_popup": s_action_while_popup, "action_allow": s_action_allow, "deny": s_deny, "late_attach": s_late_attach,
+def hc_json(args: str) -> dict:
+    try:
+        return json.loads(remote(f"hc {args} --json") or "{}")
+    except ValueError:
+        return {}
+
+
+def hc_terminals() -> list:
+    return hc_json("ls").get("terminals", [])
+
+
+def s_core_remote(client: Client):
+    """Herdr Core on a machine without the Herdr app (WSL / SSH server): the decision opens as a
+    terminal in the agent's tab (its herdr.space/herdr.tab labels), answered with key presses."""
+    remote("hc server stop >/dev/null 2>&1; hc server start >/dev/null 2>&1; true")
+    out = remote("python3 /opt/omac-herdr/plugin/install_core.py --agent 2>&1", timeout=120)
+    check("agent part installed (command + skill)", "command installed" in out and "registered herdr-bridge" in out,
+          out[-400:])
+    workdir = "/home/dev/work/core-remote"
+    remote(f"rm -rf {workdir}; mkdir -p {workdir} && echo https://example.org > {workdir}/.fake-url", check=True)
+    # Exactly what the app would start: the palette entry's command, with the tab's labels.
+    agent = hc_json(f"run --bg --cwd {workdir} --label herdr.space=sp-e2e --label herdr.tab=tb-e2e -- "
+                    "sh -lc '\"$HOME/.local/bin/omac-herdr\" start claude-code'").get("address")
+    check("agent started in a labelled terminal", agent)
+    blocked = wait_for(lambda: (hc_json(f"get {agent}").get("status") or {}).get("state") == "blocked", 60)
+    check("agent shown as blocked (OSC 7501 root record)", blocked, str(hc_json(f"get {agent}").get("status")))
+
+    def decision_terminal():
+        for t in hc_terminals():
+            full = hc_json(f"get {t['address']}")
+            labels = full.get("labels") or {}
+            if labels.get("herdr.tab") == "tb-e2e" and any("ask.py" in a for a in full.get("argv", [])):
+                return t["address"]
+        return None
+    ask = wait_for(decision_terminal, 30)
+    check("decision terminal opened in the agent's tab (same labels)", ask)
+    if ask:
+        time.sleep(1)
+        check("decision terminal shows the countdown", "denies in" in remote(f"hc read {ask} --lines 0"))
+        remote(f"hc keys {ask} 1")
+        time.sleep(0.5)
+        remote(f"hc keys {ask} enter")
+    check("answer reached the agent", wait_for(lambda: "RESULT HTTP 200" in remote(f"hc read {agent}"), 20),
+          remote(f"hc read {agent}")[-300:])
+    check("decision terminal closed", wait_for(lambda: decision_terminal() is None, 15))
+    check("blocked status cleared", wait_for(
+        lambda: (hc_json(f"get {agent}").get("status") or {}).get("state") != "blocked", 15),
+        str(hc_json(f"get {agent}").get("status")))
+    check("no requests left", wait_for(lambda: not remote("ls ~/.local/state/omac-herdr/requests/ 2>/dev/null").strip(), 15))
+
+    # No tab labels (e.g. a background sub-agent): nowhere to show it, so deny at once.
+    work2 = "/home/dev/work/core-nolabel"
+    remote(f"rm -rf {work2}; mkdir -p {work2} && echo https://example.net > {work2}/.fake-url", check=True)
+    started = time.time()
+    lone = hc_json(f"run --bg --cwd {work2} -- sh -lc '\"$HOME/.local/bin/omac-herdr\" start claude-code'").get("address")
+    denied = wait_for(lambda: "RESULT HTTP 000" in remote(f"hc read {lone}"), 40)
+    check("without tab labels: denied at once (not after omac's 60 s)", denied and time.time() - started < 40,
+          remote(f"hc read {lone}")[-300:])
+    remote(f"hc kill {agent}; hc kill {lone}; hc server stop >/dev/null 2>&1; true")
+
+
+SCENARIO_LIMIT = {"core_remote": 240, "doctor": 150, "moved_pane": 150, "resume": 150, "timeout": 180, "queue": 150, "late_attach": 150}
+SCENARIOS = {"core_remote": s_core_remote, "skill_approval": s_skill_approval, "click": s_click, "same_agent_queue": s_same_agent_queue, "doctor": s_doctor, "worktree": s_worktree, "resume": s_resume, "moved_pane": s_moved_pane, "action_while_popup": s_action_while_popup, "action_allow": s_action_allow, "deny": s_deny, "late_attach": s_late_attach,
              "queue": s_queue, "timeout": s_timeout}
 
 

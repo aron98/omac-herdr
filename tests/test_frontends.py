@@ -132,6 +132,72 @@ class CoreFlagTests(unittest.TestCase):
         self.assertIsNone(flag.saved)
 
 
+def fake_remote_hc(folder: Path, labels: dict, log: Path) -> None:
+    """`hc get` -> labels/status; `hc run` -> records argv, returns an address; kill/rm logged."""
+    script = folder / "hc"
+    script.write_text(textwrap.dedent(f"""\
+        #!/bin/sh
+        echo "$@" >> {log}
+        case "$1" in
+          get) printf '{{"status": null, "labels": %s}}' '{json.dumps(labels)}' ;;
+          run) printf '{{"address": "t9z"}}' ;;
+        esac
+        """))
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+
+
+class CoreRemoteTests(unittest.TestCase):
+    """A machine without herdr-app (WSL, SSH server): the decision opens as a Herdr Core
+    terminal in the agent's tab, carrying that tab's labels."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.log = self.tmp / "hc.log"
+        self.env = {"PATH": f"{self.tmp}:/usr/bin:/bin", "HC_TERMINAL_ID": "t5",
+                    "OMAC_HERDR_STATE_DIR": str(self.tmp / "state")}
+
+    def core(self, labels):
+        fake_remote_hc(self.tmp, labels, self.log)
+        return frontends.Core(self.env)
+
+    def test_remote_opens_terminal_in_agent_tab(self):
+        fe = self.core({"herdr.space": "sp1", "herdr.tab": "tb1", "where": "x"})
+        self.assertTrue(fe.remote)
+        fe.check()
+        self.assertEqual(fe.ask_lock(), ("agent-t5", True))
+        req = self.tmp / "state" / "requests" / ("a" * 32 + ".json")
+        self.assertTrue(fe.ensure_ask(req))
+        run_line = next(l for l in self.log.read_text().splitlines() if l.startswith("run"))
+        self.assertIn("--label herdr.space=sp1", run_line)
+        self.assertIn("--label herdr.tab=tb1", run_line)
+        self.assertIn("--no-parent", run_line)
+        self.assertIn(f"--request {req}", run_line)
+        self.assertNotIn("where=", run_line)
+        fe.close_ask()
+        self.assertIn("kill t9z", self.log.read_text())
+
+    def test_remote_without_tab_labels_denies_at_once(self):
+        fe = self.core({"where": "x"})
+        with self.assertRaises(RuntimeError):
+            fe.check()
+
+    def test_bad_label_values_are_not_passed_on(self):
+        fe = self.core({"herdr.space": "sp1; rm -rf ~", "herdr.tab": "tb1"})
+        self.assertEqual(fe.tab_labels(), {})
+
+    def test_reaper_closes_only_hc_addresses(self):
+        fake_remote_hc(self.tmp, {}, self.log)
+        old = os.environ["PATH"]
+        os.environ["PATH"] = self.env["PATH"]
+        try:
+            frontends.Core.reap({"ask_pane": "hc:t9z", "terminal": "t5"})
+            frontends.Core.reap({"ask_pane": "hc:t9z; rm -rf /", "terminal": "t5"})
+        finally:
+            os.environ["PATH"] = old
+        kills = [l for l in self.log.read_text().splitlines() if l.startswith("kill")]
+        self.assertEqual(kills, ["kill t9z"])
+
+
 class CoreRelayRoundTripTests(unittest.TestCase):
     """relay_decision against fake `hc` and `herdr-app` (never the real app)."""
 

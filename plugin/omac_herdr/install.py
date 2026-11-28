@@ -15,6 +15,46 @@ from typing import List, Optional
 from . import core
 
 CORE_MODS = ("omac-herdr",)
+WRAPPER_MARK = "# installed by omac-herdr"
+# Palette entries and programs.json run this on whichever machine the space belongs to (this
+# computer, WSL, an SSH server), through a login shell so $HOME and PATH are that machine's.
+PORTABLE = '"$HOME/.local/bin/omac-herdr" {}'
+
+
+def portable_argv(*args: str) -> List[str]:
+    return ["sh", "-lc", PORTABLE.format(" ".join(args))]
+
+
+def wrapper_text(root: Optional[Path] = None) -> str:
+    root = root or core.plugin_root()
+    if any(c in str(root) for c in '"\\$`\n'):
+        raise ValueError(f"unsupported character in path: {root}")
+    return f"""#!/bin/sh
+{WRAPPER_MARK} ({root}); re-run its installer after moving the checkout.
+ROOT="{root}"
+case "$1" in
+  start|resume) exec python3 "$ROOT/plugin/launch.py" "$@" ;;
+  doctor) shift; exec python3 "$ROOT/plugin/doctor.py" "$@" ;;
+  install) shift; exec python3 "$ROOT/plugin/install_core.py" "$@" ;;
+  *) echo "usage: omac-herdr start <claude-code|opencode> | resume --last | doctor | install [--app|--agent]" >&2; exit 2 ;;
+esac
+"""
+
+
+def install_wrapper(bin_dir: Optional[Path] = None) -> List[str]:
+    """~/.local/bin/omac-herdr (not writable from the sandbox, verified). Never overwrites a
+    file we didn't install."""
+    bin_dir = bin_dir or Path.home() / ".local" / "bin"
+    target = bin_dir / "omac-herdr"
+    if target.exists() and WRAPPER_MARK not in target.read_text(errors="ignore"):
+        raise RuntimeError(f"{target} exists and wasn't installed by omac-herdr; not overwriting it")
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    target.write_text(wrapper_text())
+    target.chmod(0o755)
+    notes = [f"command installed: {target}"]
+    if str(bin_dir) not in os.environ.get("PATH", "").split(os.pathsep):
+        notes.append(f"note: {bin_dir} is not on PATH in this shell (palette entries use the full path)")
+    return notes
 
 
 def config_home() -> Path:
@@ -63,14 +103,12 @@ def program_entries(root: Optional[Path] = None) -> dict:
     """programs.json entries for the sandboxed agents: their own name and "behind bars"
     icon (matched on the app name the pty proxy reports), plus `run` so they appear in the
     app's own new-agent menu."""
-    root = root or core.plugin_root()
-    launcher = str(root / "plugin" / "launch.py")
     entries = {}
     for harness, (name, icon) in {"claude-code": ("Claude Code (omac)", "claude-omac.svg"),
                                   "opencode": ("OpenCode (omac)", "opencode-omac.svg")}.items():
         app = core.SANDBOXED_APPS[harness]
         entries[app] = {"name": name, "icon": f"mods/omac-herdr/{icon}", "tint": False,
-                        "match": [app], "run": ["python3", launcher, "start", harness]}
+                        "match": [app], "run": portable_argv("start", harness)}
     return entries
 
 

@@ -47,6 +47,25 @@ git clone https://github.com/aron98/omac-herdr.git ~/omac-herdr
 python3 ~/omac-herdr/plugin/install_core.py
 ```
 
+On the app machine this installs the mod (command palette entries, decision dialog) and the
+sandbox icons. On every machine agents run on, it installs the `omac-herdr` command, the
+herdr-bridge omac skill, and registers it with omac. `--app` / `--agent` installs just one part.
+
+**Agents on another machine** (an SSH server, or **WSL** on Windows) in the Herdr app:
+
+```sh
+# on the agent machine (needs omac and python3):
+git clone https://github.com/aron98/omac-herdr.git ~/omac-herdr
+python3 ~/omac-herdr/plugin/install_core.py --agent
+# on the computer running the Herdr app:
+hc machine add you@server                                        # an SSH server
+hc machine add --via 'wsl.exe -d Ubuntu -e sh -c' --name wsl     # WSL, on Windows
+```
+
+Open a space on that machine and use the same palette entries. Decisions there open as a terminal
+pane in the agent's tab. On Windows, run agents in WSL spaces: the installer only installs the app
+part there, and omac itself runs in WSL.
+
 For development, link a working copy instead: `herdr plugin link /path/to/omac-herdr`.
 
 > Keep the checkout **outside any directory you run omac agents in**. The launcher refuses to run otherwise,

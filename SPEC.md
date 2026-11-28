@@ -319,10 +319,10 @@ plugin/omac_herdr/frontends/  (planned, §12) TUI and Core adapters for relay/si
 | Q6 | Where do the "who spawned whom" table and the child limits live, and how are they shown to the user? | Phase 3 design. In Herdr Core, the core's own `parent` links may serve. |
 | Q7 | Do OSC 7501 reports pass through the omac sandbox? | Claude: yes (§12.7). OpenCode: check in phase 2b. |
 | Q8 | How does the relay flag "blocked" in the app? | Resolved: override the root record, re-assert, restore (§12.4). |
-| Q9 | How does a decision reach the app? | Local: resolved (`herdr-app do mod.open`). Remote: open (label + docked mod). |
+| Q9 | How does a decision reach the app? | Resolved. Local: the mod (`pane.split`). Remote: a labelled Herdr Core terminal in the agent's tab (§12.4 step 4). |
 | Q10 | Does the app re-run agents by itself? | Documented no; crash test pending (needs a throwaway core, e.g. the e2e container). |
 | Q11 | Does OpenCode report OSC 7501? If not, should the herdr-bridge hook emit it for OpenCode (through the TTY, as the relay does)? | Phase 2b. |
-| Q12 | How to dock an always-running mod for remote requests without disrupting the user's layout? | Phase 2b/4. |
+| Q12 | ~~Dock an always-running mod for remote requests?~~ | Not needed: remote decisions are terminals in the agent's tab. |
 
 ## 11. Phases
 
@@ -337,6 +337,11 @@ plugin/omac_herdr/frontends/  (planned, §12) TUI and Core adapters for relay/si
     - install action/script for the mods and the skill; doctor checks for Core (sockets, `HC_*`, mods dir, request dir);
     - e2e: headless Herdr Core in the Linux container (relay, sidecar, re-assert/restore, crash → shell, Q10); manual app checklist on macOS;
     - Q11 (OpenCode status).
+2c. **Remote machines for the Herdr app** (WSL, SSH servers): decision terminals in the agent's tab, the
+    `omac-herdr` command in `~/.local/bin` (palette entries and programs.json run it through a login shell, so
+    they work in spaces on any machine), installer split into `--app` / `--agent`, doctor, e2e with a headless
+    Herdr Core. Windows: app part only; agents run in WSL (CI runs the unit tests in WSL 2). Untested with the
+    real Windows app.
 3. **Orchestration** (G5), both front ends, after omac#542 or with parents in worktrees:
     - TUI: herdr worktree + pane + launcher, mailbox, children table in the plugin state dir;
     - Core: `hc run --parent <agent>` through `launch.py start` (sandboxed children), `hc send`/`hc wait`/`hc read` limited to the caller's own children. The core's `parent` links replace our children table, and blocked notes already reach the parent;
@@ -411,11 +416,14 @@ Verified in the spike (§12.7):
    atomically and closes. When it opens with nothing left to ask, it closes itself.
 3. **Attention:** the blocked root status already drives the app's own attention: the agents list, tab/space
    roll-up, and the app's "needs you" notification and sound. The ask mod adds `playSound("blocked")`.
-4. **Remote machines (not solved yet):** a relay on a remote machine cannot run `herdr-app` (the app runs on the
-   client). Option: the relay labels its terminal (`hc label $HC_TERMINAL_ID omac.request=<id>`), and a mod that is
-   always running (docked in the layout, e.g. a slim status strip) sees the label in `terminals()` and opens the ask
-   mod with `{on: machine}` reads and writes. In the spike an undocked mod never ran: mods only run while placed in
-   the layout, and the app did not auto-dock it into the user's `main` layout. Deferred: local first.
+4. **Remote machines (WSL, SSH servers added with `hc machine add`):** there is no `herdr-app` on the agent's
+   machine. The relay starts the terminal decision UI (`ask.py`, the same as in the herdr TUI) with
+   `hc run --no-parent --label herdr.space=<…> --label herdr.tab=<…>`, copying the agent terminal's own tab
+   labels. The Herdr app shows a terminal with those labels **as a pane in that tab** and doesn't move focus
+   (verified live). `ask.py` reads the request file on that machine, so the app never reads anything remotely.
+   The relay closes the terminal afterwards (the reaper does it if omac killed the relay). An agent without tab
+   labels (a background sub-agent) has nowhere to show the decision: denied at once. No docked watcher mod is
+   needed (Q9 and Q12 resolved).
 5. Queueing, timeouts, the reaper and expiry work as in the TUI version. The ask mod answers the oldest pending
    request; the relay re-opens it while its own request is pending and the overlay is closed.
 

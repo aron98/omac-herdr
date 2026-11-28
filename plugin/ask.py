@@ -42,10 +42,16 @@ SCREEN_OFF = "\033[?1006l\033[?1003l\033[?1000l\033[?25h\033[?1049l"
 _MOUSE = re.compile(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
 
 
-def load_request() -> "tuple[Path, dict] | None":
-    raw = os.environ.get("OMAC_HERDR_REQUEST", "")
+def load_request(argv=None) -> "tuple[Path, dict] | None":
+    """The request comes from OMAC_HERDR_REQUEST (herdr TUI plugin pane) or from
+    `--request FILE --state-dir DIR` (a Herdr Core terminal started by the relay on the
+    agent's machine). Either way only files inside <state dir>/requests are read."""
+    argv = sys.argv[1:] if argv is None else argv
+    opts = dict(zip(argv[::2], argv[1::2])) if len(argv) % 2 == 0 else {}
+    raw = opts.get("--request") or os.environ.get("OMAC_HERDR_REQUEST", "")
+    state = opts.get("--state-dir")
     path = Path(raw)
-    requests = core.state_dir() / "requests"
+    requests = (Path(state) if state and os.path.isabs(state) else core.state_dir()) / "requests"
     # Only read request files from our own state dir.
     if not raw or not core.is_within(path, requests) or not path.is_file():
         return None

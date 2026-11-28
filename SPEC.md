@@ -126,7 +126,8 @@ name. The launcher puts `relay/` first on omac's PATH.
 | Platform | Mode | Behaviour |
 |---|---|---|
 | Linux | **relay** (default) | Parse the zenity argv: either `--list` with one column (network prompts, protected files) or `--radiolist` with pairs (skill-route approvals). Then: (1) write a request file to the plugin state dir; (2) report `pane.report_agent state=blocked` with message = dialog title; (3) `notification.show` (best effort: dropped with no client); (4) `plugin.pane.open` the popup, retrying while `ui_busy` or no client; (5) wait for the answer file; (6) print the label and exit 0, or exit 1 = Cancel; (7) always release the pane (`pane.release_agent`) and close our popup if it is still open. |
-| macOS | **observe** (default) | Don't parse AppleScript. Only for `-e 'choose from list …'`: report blocked + notify, `exec`-wait the real `/usr/bin/osascript` with identical argv, pass its stdout and exit code through, then release. All other `osascript` calls pass through untouched. |
+| macOS | **relay** (default since 2026-11-28) | Strictly parse omac's `choose from list` AppleScript (`relay.parse_osascript`) and relay it like Linux. Anything that doesn't match exactly falls back to **observe**: report blocked, run the real `/usr/bin/osascript` with identical argv, pass its answer through, release. Other `osascript` calls pass through untouched. |
+| any | **observe** (opt-in) | Keep omac's native dialogs; herdr only flags the agent as blocked. |
 | any | **native** | Relay disabled: the launcher doesn't touch PATH. |
 
 Rules:

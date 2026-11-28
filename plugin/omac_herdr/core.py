@@ -209,13 +209,12 @@ def validate_omac_args(args: object) -> List[str]:
 
 
 def effective_relay_mode(mode: str, platform: str = sys.platform, frontend: Optional[str] = None) -> str:
-    """auto: Herdr Core shows decisions in the app on both platforms; the herdr TUI relays on
-    Linux and observes native dialogs on macOS (no AppleScript parsing needed there)."""
+    """auto = relay on every platform and front end: decisions appear in herdr / the Herdr
+    app. On macOS that needs omac's AppleScript to parse; anything unexpected falls back to
+    the native dialog (observe). `observe` keeps omac's native dialogs on purpose."""
     if mode != "auto":
         return mode
-    if frontend == "core":
-        return "relay"
-    return "observe" if platform == "darwin" else "relay"
+    return "relay"
 
 
 # ---------------------------------------------------------------- launch

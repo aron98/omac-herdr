@@ -25,8 +25,8 @@ inside herdr, also when you're attached over SSH.
   sandboxed agents get a "behind bars" icon. See [SPEC §12](SPEC.md#12-herdr-app--herdr-core-front-end-design).
 - Harnesses: **Claude Code** (`claude-code`) and **OpenCode** (`opencode`)
 - Platforms: Linux and macOS (herdr ≥ 0.9.5, omac ≥ 0.14)
-- Approvals: Linux uses relay mode (herdr popups, works over SSH). macOS uses observe mode
-  (native dialogs, with herdr flagging the pane).
+- Decisions appear in herdr on Linux and macOS (also over SSH). On macOS, an omac dialog we can't
+  parse exactly falls back to the native dialog.
 
 ## Install
 
@@ -95,7 +95,8 @@ Optional, in `config.json` inside the plugin's config dir (`herdr plugin config-
 }
 ```
 
-- `relay`: `auto` (Linux: popups; macOS: native dialogs + blocked flag), `relay`, `observe`, or `native`.
+- `relay`: `auto`/`relay` (decisions in herdr / the Herdr app), `observe` (omac's native dialogs, with the
+  agent flagged as blocked), or `native` (no herdr involvement).
 - `placement`: `tab` or `split`.
 - `omac_args`: only `--ephemeral-cache` and `--cache-scope=…` are accepted. Flags that weaken the
   sandbox are rejected.

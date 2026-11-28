@@ -76,7 +76,9 @@ class EnvTests(unittest.TestCase):
         self.assertNotIn("OMAC_HERDR_RELAY", env)
 
     def test_relay_mode_auto(self):
-        self.assertEqual(core.effective_relay_mode("auto", "darwin"), "observe")
+        self.assertEqual(core.effective_relay_mode("auto", "darwin"), "relay")
+        self.assertEqual(core.effective_relay_mode("auto", "darwin", "tui"), "relay")
+        self.assertEqual(core.effective_relay_mode("observe", "darwin"), "observe")
         self.assertEqual(core.effective_relay_mode("auto", "linux"), "relay")
         self.assertEqual(core.effective_relay_mode("native", "linux"), "native")
 

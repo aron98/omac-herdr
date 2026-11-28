@@ -4,6 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
+import fs from "node:fs";
+import os from "node:os";
 
 const HOOK = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "skill", "herdr-bridge", "hooks",
   "opencode-herdr-bridge.js");
@@ -13,7 +15,11 @@ async function load(env) {
   Object.assign(process.env, env);
   const sent = [];
   globalThis.fetch = async (url, init) => { sent.push({ url, init, body: JSON.parse(init.body) }); return { ok: true }; };
-  const mod = await import(`${pathToFileURL(HOOK).href}?v=${n++}`);   // fresh module: BASE is read at load
+  // Load a .mjs copy: older Node (e.g. 18 in Ubuntu 24.04) treats a bare .js file as CommonJS.
+  // OpenCode uses its own loader, so this only concerns the test.
+  const copy = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "omac-hook-")), `hook-${n++}.mjs`);
+  fs.copyFileSync(HOOK, copy);
+  const mod = await import(pathToFileURL(copy).href);                // fresh module: BASE is read at load
   return { mod, sent };
 }
 

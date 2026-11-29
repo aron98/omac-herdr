@@ -22,7 +22,10 @@ if [ ! -x "$E2E/bin/omac" ]; then
   else echo "set OMAC_SRC (omac checkout) or OMAC_BIN (Linux omac binary)" >&2; exit 1; fi
 fi
 [ -x "$E2E/bin/herdr" ] || { gh release download "$HERDR_VERSION" --repo herdrdev/herdr -p "$HERDR_ASSET" -O "$E2E/bin/herdr" && chmod +x "$E2E/bin/herdr"; }
-ssh-add -L > "$E2E/authorized_keys"
+ssh-add -L > "$E2E/authorized_keys" 2>/dev/null || : > "$E2E/authorized_keys"
+# Dedicated test key: Herdr Core's own SSH connections (hc machine add) may not see your ssh-agent.
+[ -f "$E2E/id_e2e" ] || ssh-keygen -q -t ed25519 -N "" -C omac-herdr-e2e -f "$E2E/id_e2e"
+cat "$E2E/id_e2e.pub" >> "$E2E/authorized_keys"
 docker build -q -f "$E2E/Dockerfile" -t omac-herdr-e2e "$ROOT" >/dev/null
 docker rm -f omac-herdr-e2e >/dev/null 2>&1 || true
 docker run -d --name omac-herdr-e2e --privileged -p "127.0.0.1:$PORT:22" omac-herdr-e2e >/dev/null

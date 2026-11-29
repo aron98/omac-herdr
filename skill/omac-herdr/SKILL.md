@@ -1,10 +1,10 @@
 ---
-name: herdr-bridge
+name: omac-herdr
 description: Start, coordinate and clean up sandboxed helper agents (sub-agents in their own git worktree and branch of this repository, visible to the user in herdr) - give them tasks, wait for them, read their output, receive their messages, stop them and remove their worktrees. Use it whenever work splits into independent parts that can run in parallel, when the user asks for helper agents, sub-agents, parallel agents or worktree agents, or when you are a helper agent and need to report back to the agent that started you. Also reports this agent's session to herdr (automatic, via hooks).
 compatibility: omac >= 0.14 (sidecar approvals), Python 3.9+ on the host, herdr >= 0.9.5 or Herdr Core >= 0.1.22. Agents must be started with omac-herdr. No network access needed.
 ---
 
-# herdr-bridge
+# omac-herdr
 
 This skill connects an omac-sandboxed agent to [herdr](https://herdr.dev) (the terminal
 multiplexer, or the Herdr app). It is installed and wired up by omac-herdr.

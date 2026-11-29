@@ -61,5 +61,57 @@ class OmacInstallTests(unittest.TestCase):
         self.assertEqual(ran, [])
 
 
+class LegacySkillTests(unittest.TestCase):
+    def test_removes_only_our_old_copies(self):
+        import os
+        import tempfile
+        from omac_herdr import core, install
+        with tempfile.TemporaryDirectory() as home:
+            env = {"HOME": home, "XDG_CONFIG_HOME": os.path.join(home, ".config")}
+            with mock.patch.dict(os.environ, env), mock.patch.object(Path, "home", return_value=Path(home)), \
+                    mock.patch("shutil.which", return_value=None):
+                dirs = [path for path, _ in core.legacy_skill_dirs()]
+                for d in dirs[:2]:
+                    d.mkdir(parents=True)
+                    (d / "omac.yaml").write_text("name: herdr-bridge\nauthor: omac-herdr\n")
+                dirs[2].mkdir(parents=True)
+                (dirs[2] / "omac.yaml").write_text("name: herdr-bridge\nauthor: someone-else\n")
+                notes = install.remove_legacy_skill()
+                self.assertEqual(len(notes), 2)
+                self.assertFalse(dirs[0].exists() or dirs[1].exists())
+                self.assertTrue(dirs[2].exists())          # not ours: kept
+                self.assertNotIn(core.skill_dir("claude-code"), dirs)
+
+
+class UninstallTests(unittest.TestCase):
+    def test_removes_only_ours(self):
+        import json
+        import os
+        import tempfile
+        from omac_herdr import install
+        with tempfile.TemporaryDirectory() as home:
+            app = Path(home) / "app"
+            env = {"HOME": home, "XDG_CONFIG_HOME": os.path.join(home, ".config"), "HERDR_APP_HOME": str(app)}
+            with mock.patch.dict(os.environ, env), mock.patch.object(Path, "home", return_value=Path(home)), \
+                    mock.patch("shutil.which", return_value=None):
+                bin_dir = Path(home) / ".local" / "bin"
+                install.install_wrapper(bin_dir)
+                (app / "mods").mkdir(parents=True)
+                (app / "mods" / "omac-herdr").mkdir()
+                (app / "mods" / "omac-herdr" / "mod.json").write_text("{}")
+                (app / "mods" / "other").mkdir()
+                programs = {"programs": {"mine": {"name": "keep me"}, **install.program_entries()}}
+                (app / "programs.json").write_text(json.dumps(programs))
+                notes = install.uninstall()
+                self.assertFalse((bin_dir / "omac-herdr").exists())
+                self.assertFalse((app / "mods" / "omac-herdr").exists())
+                self.assertTrue((app / "mods" / "other").exists())
+                self.assertEqual(json.loads((app / "programs.json").read_text())["programs"], {"mine": {"name": "keep me"}})
+                self.assertTrue(notes)
+                (bin_dir / "omac-herdr").write_text("#!/bin/sh\necho someone else's\n")
+                install.uninstall()
+                self.assertTrue((bin_dir / "omac-herdr").exists())   # not ours: kept
+
+
 if __name__ == "__main__":
     unittest.main()

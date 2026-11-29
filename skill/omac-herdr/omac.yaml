@@ -1,4 +1,4 @@
-name: herdr-bridge
+name: omac-herdr
 type: skill
 version: 0.1.0
 description: Reports this agent's session to herdr so a restored pane resumes it inside the omac sandbox, and lets it start and talk to sandboxed helper agents.
@@ -6,6 +6,7 @@ author: omac-herdr
 
 sidecar:
   command: ["python3", "scripts/sidecar.py"]
+  # The mount (not the name) sets $OMAC_HERDR_BRIDGE_BASE; it stays herdr-bridge for agents and hooks.
   mount: herdr-bridge
   health:
     path: /status

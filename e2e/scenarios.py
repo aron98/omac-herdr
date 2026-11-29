@@ -299,7 +299,7 @@ def sidecar_reported(session_id: str) -> bool:
     """True once a herdr-bridge sidecar has reported exactly `session_id` to herdr. (Matching any
     "reported session" line once let another agent's report satisfy this check.)"""
     return f"reported session {session_id} " in remote(
-        "cat /home/dev/.local/state/omac/run/*/logs/herdr-bridge.log 2>/dev/null")
+        "cat /home/dev/.local/state/omac/run/*/logs/*.log 2>/dev/null")
 
 
 def pane_by_cwd(cwd: str) -> str | None:
@@ -310,10 +310,10 @@ def pane_by_cwd(cwd: str) -> str | None:
 
 
 def s_resume(client: Client):
-    """Session reported through herdr-bridge; after a herdr restart the pane resumes inside omac."""
+    """Session reported through the omac-herdr skill; after a herdr restart the pane resumes inside omac."""
     api("plugin.action.invoke", {"plugin_id": "omac-herdr", "action_id": "install-skill"})
-    listed = wait_for(lambda: "herdr-bridge" in remote("omac list 2>/dev/null"), 30)
-    check("install-skill action registered herdr-bridge", listed, remote("omac list 2>&1"))
+    listed = wait_for(lambda: "omac-herdr" in remote("omac list 2>/dev/null"), 30)
+    check("install-skill action registered omac-herdr", listed, remote("omac list 2>&1"))
     pane = new_pane(None, name="resume-me")
     started = wait_for(lambda: re.search(r"started session ([0-9a-f-]{36})", pane_text(pane)), 30)
     check("fake claude started with --settings hook", started, pane_text(pane)[-300:])
@@ -512,7 +512,7 @@ def s_core_remote(client: Client):
     terminal in the agent's tab (its herdr.space/herdr.tab labels), answered with key presses."""
     remote("hc server stop >/dev/null 2>&1; hc server start >/dev/null 2>&1; true")
     out = remote("python3 /opt/omac-herdr/plugin/install_core.py --agent 2>&1", timeout=120)
-    check("agent part installed (command + skill)", "command installed" in out and "registered herdr-bridge" in out,
+    check("agent part installed (command + skill)", "command installed" in out and "registered omac-herdr" in out,
           out[-400:])
     workdir = "/home/dev/work/core-remote"
     remote(f"rm -rf {workdir}; mkdir -p {workdir} && echo https://example.org > {workdir}/.fake-url", check=True)
@@ -585,7 +585,7 @@ def s_orchestrate(client: Client):
     """A sandboxed agent starts a helper agent: our confirmation (branch + task), a worktree made
     without running repo code, the helper sandboxed with its task, its message back; a denied one."""
     out = remote("python3 /opt/omac-herdr/plugin/install_core.py --agent 2>&1", timeout=120)
-    check("skill (re)registered with the orchestration routes", "registered herdr-bridge" in out, out[-300:])
+    check("skill (re)registered with the orchestration routes", "registered omac-herdr" in out, out[-300:])
     remote("rm -f /home/dev/markers/hooks.log")
     workdir = "/home/dev/work/orch"
     orch_repo(workdir)
@@ -630,7 +630,7 @@ def s_orchestrate(client: Client):
     check("helper's pane closed", child and wait_for(lambda: child not in pane_states(), 15), str(pane_states()))
     check("worktree gone, branch kept", not remote(f"ls -d {worktree} 2>/dev/null").strip()
           and remote(f"git -C {workdir} branch --list helper-one").strip())
-    check("skill visible to Claude Code (~/.claude/skills)", remote("ls ~/.claude/skills/herdr-bridge/SKILL.md 2>/dev/null").strip())
+    check("skill visible to Claude Code (~/.claude/skills)", remote("ls ~/.claude/skills/omac-herdr/SKILL.md 2>/dev/null").strip())
     # second request: the user denies it; nothing is created
     found = wait_for(lambda: decision_panes(pane), 40)
     check("second confirmation shown", found)

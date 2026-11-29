@@ -3,7 +3,7 @@
   python3 action.py start [<harness>]   open a tab/split in the focused pane's cwd and launch an agent there
   python3 action.py setup               open setup in a new tab (installs omac if needed, then the skill)
   python3 action.py startup             (startup hook) notify when omac or the skill is missing
-  python3 action.py install-skill       install the herdr-bridge omac skill (+ OpenCode hook) and register it
+  python3 action.py install-skill       install the omac-herdr omac skill (+ OpenCode hook) and register it
   python3 action.py doctor              open the doctor report in a popup
   python3 action.py cleanup             open the cleanup (old records, leftover helper worktrees) in a popup
   python3 action.py worktree-created    (event hook) offer to start an agent in a new worktree
@@ -96,7 +96,7 @@ def startup() -> int:
     if not shutil.which("omac"):
         missing.append("omac (the sandbox)")
     if not core.skill_installed():
-        missing.append("the herdr-bridge skill")
+        missing.append("the omac-herdr skill")
     if missing:
         Herdr().call("notification.show", {
             "title": "omac-herdr: setup needed",

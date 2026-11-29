@@ -75,21 +75,23 @@ def skill_harnesses() -> List[str]:
 
 
 def remove_legacy_skill() -> List[str]:
-    """Drop the pre-0.3 copy in ~/.config/agents/skills (only if it is ours): with it, omac would
-    see the same skill name twice."""
-    legacy = core.legacy_skill_dir()
-    meta = legacy / "omac.yaml"
-    if not meta.is_file() or "author: omac-herdr" not in meta.read_text(encoding="utf-8", errors="ignore"):
-        return []
-    if shutil.which("omac"):
-        subprocess.run(["omac", "deregister", core.SKILL_NAME, "--global", "--yes"],
-                       stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
-    shutil.rmtree(legacy)
-    return [f"removed the old skill copy {legacy}"]
+    """Deregister and remove earlier copies (the skill was called herdr-bridge), only if they are
+    ours: two registered copies would start two sidecars with the same mount."""
+    notes = []
+    for legacy, flag in core.legacy_skill_dirs():
+        meta = legacy / "omac.yaml"
+        if not meta.is_file() or "author: omac-herdr" not in meta.read_text(encoding="utf-8", errors="ignore"):
+            continue
+        if shutil.which("omac"):
+            argv = ["omac", "deregister", core.OLD_SKILL_NAME, "--global", "--yes"] + (["--harness", flag] if flag else [])
+            subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        shutil.rmtree(legacy)
+        notes.append(f"removed the old skill copy {legacy}")
+    return notes
 
 
 def install_skill(harnesses: Optional[List[str]] = None) -> List[str]:
-    """Copy the herdr-bridge skill where each harness's own loader finds it (so the agent sees
+    """Copy the omac-herdr skill where each harness's own loader finds it (so the agent sees
     SKILL.md), and the OpenCode hook. The sidecar never runs from these copies: omac runs a
     snapshot taken at `omac register` (~/.config/omac/skills-v2), so an agent editing them
     can't change host code; omac reports the drift instead."""
@@ -102,11 +104,63 @@ def install_skill(harnesses: Optional[List[str]] = None) -> List[str]:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__"))
         notes.append(f"skill copied to {target}")
-    plugins = config_home() / "opencode" / "plugins"
-    if shutil.which("opencode") or plugins.parent.is_dir():
-        plugins.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source / "hooks" / "opencode-herdr-bridge.js", plugins / "omac-herdr-bridge.js")
-        notes.append(f"OpenCode hook installed in {plugins}")
+    return notes + install_opencode_hook()
+
+
+def opencode_hook_path() -> Path:
+    return config_home() / "opencode" / "plugins" / "omac-herdr-bridge.js"
+
+
+def install_opencode_hook() -> List[str]:
+    """OpenCode reports its session through this plugin (Claude Code's hook is passed inline)."""
+    target = opencode_hook_path()
+    if not (shutil.which("opencode") or target.parent.parent.is_dir()):
+        return []
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(core.plugin_root() / "skill" / core.SKILL_NAME / "hooks" / "opencode-herdr-bridge.js", target)
+    return [f"OpenCode hook installed in {target.parent}"]
+
+
+def uninstall(with_skill: bool = False) -> List[str]:
+    """Undo the installer: the command, the OpenCode hook, the Herdr app mod and our programs.json
+    entries; with_skill also the skill copies (deregistered). Only what we installed."""
+    notes = []
+    wrapper = Path.home() / ".local" / "bin" / "omac-herdr"
+    if wrapper.is_file() and WRAPPER_MARK in wrapper.read_text(encoding="utf-8", errors="ignore"):
+        wrapper.unlink()
+        notes.append(f"removed {wrapper}")
+    hook = opencode_hook_path()
+    if hook.is_file():
+        hook.unlink()
+        notes.append(f"removed {hook}")
+    for name in CORE_MODS:
+        mod = herdr_app_home() / "mods" / name
+        if (mod / "mod.json").is_file():
+            shutil.rmtree(mod)
+            notes.append(f"removed {mod}")
+    programs = herdr_app_home() / "programs.json"
+    if programs.is_file():
+        try:
+            data = json.loads(programs.read_text(encoding="utf-8"))
+            ours = [k for k in program_entries() if k in (data.get("programs") or {})]
+            for key in ours:
+                del data["programs"][key]
+            if ours:
+                programs.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+                notes.append(f"removed our entries from {programs}")
+        except (ValueError, AttributeError, TypeError):
+            notes.append(f"left {programs} alone (not valid JSON)")
+    if with_skill:
+        for harness in core.OMAC_HARNESS_FLAG:
+            target = core.skill_dir(harness)
+            meta = target / "omac.yaml"
+            if meta.is_file() and "author: omac-herdr" in meta.read_text(encoding="utf-8", errors="ignore"):
+                if shutil.which("omac"):
+                    subprocess.run(["omac", "deregister", core.SKILL_NAME, "--global", "--yes", "--harness",
+                                    core.OMAC_HARNESS_FLAG[harness]], stdin=subprocess.DEVNULL,
+                                   capture_output=True, timeout=60)
+                shutil.rmtree(target)
+                notes.append(f"removed {target}")
     return notes
 
 

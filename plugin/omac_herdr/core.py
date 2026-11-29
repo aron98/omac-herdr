@@ -18,7 +18,8 @@ PLUGIN_ID = "omac-herdr"
 # when the same source releases it (forget_reported_resume_of). Sharing the source keeps the
 # command while the pane is blocked; the relay re-reports the session after releasing it.
 SOURCE = "custom:omac-herdr"
-SKILL_NAME = "herdr-bridge"
+SKILL_NAME = "omac-herdr"   # mount (and $OMAC_HERDR_BRIDGE_BASE) stays herdr-bridge
+OLD_SKILL_NAME = "herdr-bridge"
 
 # omac harness name -> herdr agent label + harness-native session id format.
 HARNESSES: Dict[str, Dict[str, str]] = {
@@ -157,19 +158,24 @@ def config_dir() -> Path:
 OMAC_HARNESS_FLAG = {"claude-code": "claude", "opencode": "opencode"}
 
 
-def skill_dir(harness: str = "claude-code") -> Path:
+def skill_dir(harness: str = "claude-code", name: str = SKILL_NAME) -> Path:
     """Where the harness's own loader reads global skills, so the agent sees SKILL.md (omac
     registers one entry per harness; the sidecar always runs from omac's snapshot in
     ~/.config/omac/skills-v2, never from here)."""
     if normalize_harness(harness) == "claude-code":
         home = os.environ.get("CLAUDE_CONFIG_DIR")
-        return (Path(home) if home else Path.home() / ".claude") / "skills" / SKILL_NAME
-    return _xdg("XDG_CONFIG_HOME", ".config") / "opencode" / "skills" / SKILL_NAME
+        return (Path(home) if home else Path.home() / ".claude") / "skills" / name
+    return _xdg("XDG_CONFIG_HOME", ".config") / "opencode" / "skills" / name
 
 
-def legacy_skill_dir() -> Path:
-    """Before 0.3 the skill lived in omac's shared root, which Claude Code doesn't read."""
-    return _xdg("XDG_CONFIG_HOME", ".config") / "agents" / "skills" / SKILL_NAME
+def legacy_skill_dirs() -> "List[tuple[Path, Optional[str]]]":
+    """Earlier installs, as (folder, omac --harness flag or None): the skill was called
+    herdr-bridge, first in omac's shared root (which Claude Code doesn't read), then per harness."""
+    out: "List[tuple[Path, Optional[str]]]" = [
+        (_xdg("XDG_CONFIG_HOME", ".config") / "agents" / "skills" / OLD_SKILL_NAME, None)]
+    for harness, flag in OMAC_HARNESS_FLAG.items():
+        out.append((skill_dir(harness, OLD_SKILL_NAME), flag))
+    return out
 
 
 def omac_snapshot_dir() -> Path:

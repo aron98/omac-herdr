@@ -29,7 +29,7 @@ command = ["python3", "plugin/action.py", "start", "opencode"]
 
 [[actions]]
 id = "install-skill"
-title = "omac: install/update the herdr-bridge skill"
+title = "omac: install/update the omac-herdr skill"
 contexts = ["workspace", "pane"]
 command = ["python3", "plugin/action.py", "install-skill"]
 

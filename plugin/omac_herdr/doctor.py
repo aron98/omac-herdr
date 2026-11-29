@@ -53,6 +53,19 @@ def tree_hash(root: Path) -> Optional[str]:
     return digest.hexdigest()
 
 
+def skill_hash(root: Path) -> Optional[str]:
+    """The files the skill ships (a package manager's copy may add install scripts, a README)."""
+    if not root.is_dir():
+        return None
+    digest = hashlib.sha256()
+    for name in ("SKILL.md", "omac.yaml"):
+        path = root / name
+        digest.update(name.encode() + (path.read_bytes() if path.is_file() else b"-"))
+    for sub in ("scripts", "hooks"):
+        digest.update((tree_hash(root / sub) or "-").encode())
+    return digest.hexdigest()
+
+
 # ---------------------------------------------------------------- checks
 def check_python() -> Check:
     v = sys.version_info
@@ -189,29 +202,29 @@ def install_hint() -> str:
 def check_skill() -> List[Check]:
     source = core.plugin_root() / "skill" / core.SKILL_NAME
     checks = []
-    if core.skill_installed(core.legacy_skill_dir()):
-        checks.append(Check(WARN, "herdr-bridge skill", f"old copy in {core.legacy_skill_dir()} (Claude Code "
-                            "doesn't read it)", install_hint()))
+    old = [str(path) for path, _ in core.legacy_skill_dirs() if core.skill_installed(path)]
+    if old:
+        checks.append(Check(WARN, "omac-herdr skill", "old herdr-bridge copies: " + ", ".join(old), install_hint()))
     targets = [core.skill_dir(h) for h in install.skill_harnesses()]
     missing = [t for t in targets if not core.skill_installed(t)]
     if missing:
-        return checks + [Check(WARN, "herdr-bridge skill", "not installed in " + ", ".join(map(str, missing)) +
+        return checks + [Check(WARN, "omac-herdr skill", "not installed in " + ", ".join(map(str, missing)) +
                                ": restore/resume and helper agents are off", install_hint())]
-    stale = [t for t in targets if tree_hash(t) != tree_hash(source)]
+    stale = [t for t in targets if skill_hash(t) != skill_hash(source)]
     if stale:
-        checks.append(Check(WARN, "herdr-bridge skill", ", ".join(map(str, stale)) + " differ from this plugin "
+        checks.append(Check(WARN, "omac-herdr skill", ", ".join(map(str, stale)) + " differ from this plugin "
                             "version (changed, or not updated)", install_hint()))
     else:
-        checks.append(Check(OK, "herdr-bridge skill", "installed in " + ", ".join(map(str, targets))))
+        checks.append(Check(OK, "omac-herdr skill", "installed in " + ", ".join(map(str, targets))))
     _, out = run(["omac", "list"]) if shutil.which("omac") else (1, "")
     row = next((l for l in out.splitlines() if l.split()[:1] == [core.SKILL_NAME]), "")
     if not row:
-        checks.append(Check(WARN, "herdr-bridge registration", "not registered with omac",
+        checks.append(Check(WARN, "omac-herdr skill registration", "not registered with omac",
                             install_hint()))
     elif "global" not in row:
-        checks.append(Check(WARN, "herdr-bridge registration", row, install_hint()))
+        checks.append(Check(WARN, "omac-herdr skill registration", row, install_hint()))
     else:
-        checks.append(Check(OK, "herdr-bridge registration", "registered globally"))
+        checks.append(Check(OK, "omac-herdr skill registration", "registered globally"))
     if shutil.which("opencode"):
         hook = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "opencode" / "plugins" / \
             "omac-herdr-bridge.js"

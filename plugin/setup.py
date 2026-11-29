@@ -5,7 +5,7 @@
 1. omac: if it is missing, offers to install it the documented way (Homebrew on macOS; on
    Debian/Ubuntu/WSL the latest .deb, checked against the release's checksums, with sudo).
 2. checks that omac's sandbox starts on this machine.
-3. the rest, as `install_core.py`: the herdr-bridge skill (+ OpenCode hook) registered with omac,
+3. the rest, as `install_core.py`: the omac-herdr skill (+ OpenCode hook) registered with omac,
    the `omac-herdr` command, and the Herdr app part when the app is here.
 """
 from __future__ import annotations

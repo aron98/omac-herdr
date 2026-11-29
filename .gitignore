@@ -4,3 +4,5 @@ e2e/authorized_keys
 __pycache__/
 *.pyc
 e2e/last-run.log
+e2e/id_e2e
+e2e/id_e2e.pub

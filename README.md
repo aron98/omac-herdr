@@ -153,6 +153,12 @@ python3 -m unittest discover -s tests          # unit tests
 OMAC_SRC=/path/to/oh-my-agentic-coder e2e/run.sh   # start the Linux e2e container
 python3 e2e/scenarios.py                         # over-SSH end-to-end scenarios
 e2e/down.sh                                      # remove container and image
+
+# Optional: the container as a remote machine for the Herdr app (Herdr Core on your computer)
+hc machine add --name omac-e2e --via "ssh -i $PWD/e2e/id_e2e -o IdentitiesOnly=yes -o IdentityAgent=none \
+  -o UserKnownHostsFile=$PWD/e2e/known_hosts -o StrictHostKeyChecking=accept-new -p 2222 dev@127.0.0.1"
+e2e/ssh.sh 'python3 /opt/omac-herdr/plugin/install_core.py --agent'   # agent part inside the container
+hc machine rm omac-e2e                                                 # when done
 ```
 
 ## Security model

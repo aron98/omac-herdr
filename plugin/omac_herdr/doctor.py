@@ -144,7 +144,7 @@ def check_sandbox_isolation() -> List[Check]:
     """Verify S1 and S3 on this machine with omac's own sandbox."""
     if not shutil.which("omac"):
         return [Check(WARN, "sandbox probes", "skipped: omac not on PATH")]
-    targets = {"plugin": core.plugin_root(), "plugin state": core.state_dir(), "skill": core.skill_dir(),
+    targets = {"plugin": core.plugin_root(), "plugin state": core.state_dir(), "omac's skill snapshots": core.omac_snapshot_dir(),
                "Core state": core.core_state_dir(), "Herdr app mods": install.herdr_app_home() / "mods"}
     lines = []
     for label, path in targets.items():
@@ -166,7 +166,8 @@ def check_sandbox_isolation() -> List[Check]:
     writable = [l.split(" ", 1)[1] for l in out.splitlines() if l.startswith("WRITABLE ")]
     checks.append(Check(FAIL, "sandbox cannot write our files", "writable: " + ", ".join(writable),
                         "move the plugin/skill out of any sandbox-writable path") if writable
-                  else Check(OK, "sandbox cannot write our files", "plugin, state dir and skill are read-only"))
+                  else Check(OK, "sandbox cannot write our files",
+                                 "plugin, state dirs and omac's skill snapshots (what the sidecar runs) are read-only"))
     leaked = any(m in out for m in ("HERDR_ENV_VISIBLE", "SOCKET_REACHABLE", "REQUESTS_READABLE"))
     checks.append(Check(FAIL, "sandbox cannot reach herdr", "herdr/Herdr Core env, a socket or the decision requests "
                         "are visible in the sandbox",
@@ -183,23 +184,29 @@ def install_hint() -> str:
 
 
 def check_skill() -> List[Check]:
-    target, source = core.skill_dir(), core.plugin_root() / "skill" / core.SKILL_NAME
-    if not core.skill_installed(target):
-        return [Check(WARN, "herdr-bridge skill", "not installed: restore/resume is off",
-                      install_hint())]
+    source = core.plugin_root() / "skill" / core.SKILL_NAME
     checks = []
-    if tree_hash(target) != tree_hash(source):
-        checks.append(Check(WARN, "herdr-bridge skill", f"{target} differs from this plugin version",
-                            install_hint()))
+    if core.skill_installed(core.legacy_skill_dir()):
+        checks.append(Check(WARN, "herdr-bridge skill", f"old copy in {core.legacy_skill_dir()} (Claude Code "
+                            "doesn't read it)", install_hint()))
+    targets = [core.skill_dir(h) for h in install.skill_harnesses()]
+    missing = [t for t in targets if not core.skill_installed(t)]
+    if missing:
+        return checks + [Check(WARN, "herdr-bridge skill", "not installed in " + ", ".join(map(str, missing)) +
+                               ": restore/resume and helper agents are off", install_hint())]
+    stale = [t for t in targets if tree_hash(t) != tree_hash(source)]
+    if stale:
+        checks.append(Check(WARN, "herdr-bridge skill", ", ".join(map(str, stale)) + " differ from this plugin "
+                            "version (changed, or not updated)", install_hint()))
     else:
-        checks.append(Check(OK, "herdr-bridge skill", f"installed at {target}"))
+        checks.append(Check(OK, "herdr-bridge skill", "installed in " + ", ".join(map(str, targets))))
     _, out = run(["omac", "list"]) if shutil.which("omac") else (1, "")
     row = next((l for l in out.splitlines() if l.split()[:1] == [core.SKILL_NAME]), "")
     if not row:
         checks.append(Check(WARN, "herdr-bridge registration", "not registered with omac",
-                            f"omac register {core.SKILL_NAME} --global"))
+                            install_hint()))
     elif "global" not in row:
-        checks.append(Check(WARN, "herdr-bridge registration", row, f"omac register {core.SKILL_NAME} --global"))
+        checks.append(Check(WARN, "herdr-bridge registration", row, install_hint()))
     else:
         checks.append(Check(OK, "herdr-bridge registration", "registered globally"))
     if shutil.which("opencode"):

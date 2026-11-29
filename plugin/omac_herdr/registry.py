@@ -24,7 +24,7 @@ from typing import Dict, Iterator, List, Optional
 from . import core
 
 # Children counted against max_children: everything except finished ones.
-ENDED = ("denied", "failed", "exited")
+ENDED = ("denied", "failed", "exited", "stopped", "removing")
 INBOX_MAX = 50
 MESSAGE_MAX = 4096
 

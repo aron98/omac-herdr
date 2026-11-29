@@ -91,7 +91,7 @@ Every change must keep these. Each one has a test (§9).
 | **launcher** (`plugin/launch.py`) | host, in the agent's pane | plugin root | Builds the env and `exec`s `omac start|continue <harness>`. It is the single code path for launch **and** resume. |
 | **relay** (`relay/zenity`, `relay/osascript`) | host, child of omac's supervisor | plugin root (`relay/`) | Stands in for omac's dialog programs and forwards each decision to a herdr popup. |
 | **popup** (`plugin/ask.py`) | host, herdr popup | plugin root | Shows one decision and writes back the chosen label. |
-| **herdr-bridge skill** (`skill/herdr-bridge/`) | sidecar on host; `SKILL.md` + hook files read by the sandbox | `~/.config/agents/skills/herdr-bridge/` (sandbox: read-only), registered globally | Narrow agent → herdr channel (state, session, later orchestration). |
+| **herdr-bridge skill** (`skill/herdr-bridge/`) | sidecar on host; `SKILL.md` + hook files read by the sandbox | each harness's own skill dir (`~/.claude/skills/herdr-bridge/`, `~/.config/opencode/skills/herdr-bridge/`), registered globally per harness. omac runs the sidecar from the snapshot taken at registration (`~/.config/omac/skills-v2`, sandbox: read-only), so an agent editing its skill dir changes nothing on the host (omac reports drift) | Narrow agent → herdr channel (session, orchestration). The harness must see `SKILL.md`: Claude Code doesn't read omac's shared `~/.config/agents/skills`. |
 | **hooks** (`skill/herdr-bridge/hooks/`) | inside the sandbox | the skill dir (read-only) | A Claude settings file passed with `--settings`, and an OpenCode plugin. They call the sidecar through the facade. |
 
 Language: **Python 3.9+, stdlib only**, for every component. That means no build step and no
@@ -243,6 +243,7 @@ blocks longer than 25 s.
 | `POST /agents/{id}/prompt {text}` | none | Own child only, and only when it is idle (herdr `agent.prompt` / `hc send --if idle` refuse a blocked agent). |
 | `GET /agents/{id}/read?lines=N` | none | Own child's recent screen text (N ≤ 200). Untrusted data. |
 | `POST /agents/{id}/wait {timeout ≤ 25}` | none | Until the child is idle/done/blocked/exited or the timeout. |
+| `POST /agents/{id}/stop {remove_worktree?, discard_changes?}` | none | Close the child's pane/terminal. With `remove_worktree`: check the worktree **inside the sandbox** (`git status` runs the repo's clean filters), then `git worktree remove --force` on the host (hooks/fsmonitor off; `--force` skips git's own host-side status). Uncommitted changes: `409` with the list; with `discard_changes`, `202` and our dialog (**Discard** / **Keep**, default Keep). The branch always stays. |
 | `POST /inbox {text}` | none | Child → its parent's mailbox (≤ 4 KiB per message, ≤ 50 queued). |
 | `GET /inbox` | none | Parent reads and empties its mailbox. Messages are untrusted data. |
 
@@ -277,8 +278,9 @@ Core: `hc run --bg --parent <parent> --no-notify --outlive-parent --cwd <worktre
 `--no-notify`, so Herdr Core types no notes into the parent either (a note typed while the parent shows its own
 permission prompt could answer it).
 
-**Lifecycle.** Children outlive their parent; the user closes them. Worktrees and branches are never removed
-automatically (they may hold work).
+**Lifecycle.** Children outlive their parent. A child whose agent exits takes its pane with it (TUI: the launcher
+is `exec`ed in the shell; Core: `hc run --rm`). The parent (or the user) stops children and removes their
+worktrees with `/stop`; nothing is removed automatically, branches never.
 
 ## 5. Plugin manifest (sketch)
 
@@ -294,7 +296,7 @@ id = "start-agent"
 [[actions]]
 id = "doctor"
 [[actions]]
-id = "install-skill"   # copies skill → ~/.config/agents/skills/herdr-bridge, runs `omac register` in a popup (user answers)
+id = "install-skill"   # copies skill → each harness's skill dir, runs `omac register` in a popup (user answers)
 [[panes]]
 id = "ask"             # relay popup
 placement = "popup"

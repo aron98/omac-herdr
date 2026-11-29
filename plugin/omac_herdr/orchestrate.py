@@ -22,6 +22,7 @@ from . import core, frontends, gitwt, registry
 from .herdr import Herdr, HerdrError
 
 SPAWN_TITLE = "omac-herdr: start a helper agent"
+DISCARD_TITLE = "omac-herdr: discard a helper's changes"
 SPAWN_TIMEOUT = 120
 WAIT_MAX = 25           # omac's facade gives a sidecar 30 s to answer
 READ_MAX = 200
@@ -100,8 +101,14 @@ class TuiControl:
             raise HerdrError("bad_response", "worktree.open returned no pane")
         terminal = root.get("terminal_id") or self.herdr.call("pane.get", {"pane_id": pane}).get(
             "pane", {}).get("terminal_id")
-        self.herdr.call("pane.send_input", {"pane_id": pane, "text": shlex.join(command), "keys": ["Enter"]})
+        # exec: when the helper's agent exits, its pane goes with it
+        self.herdr.call("pane.send_input", {"pane_id": pane, "text": "exec " + shlex.join(command), "keys": ["Enter"]})
         return {"terminal": terminal, "workspace": (result.get("workspace") or {}).get("workspace_id")}
+
+    def stop(self, record: dict) -> None:
+        pane = self.pane_of(record)
+        if pane is not None:
+            self.herdr.call("pane.close", {"pane_id": pane["pane_id"]})
 
     def prompt(self, record: dict, text: str) -> None:
         pane = self.pane_of(record)
@@ -170,7 +177,7 @@ class CoreControl:
 
     def launch(self, record: dict, repo: str, command: List[str]) -> dict:
         parent = self.env.get("HC_TERMINAL_ID", "")
-        argv = ["run", "--bg", "--json", "--no-notify", "--outlive-parent", "--cwd", record["worktree"]]
+        argv = ["run", "--bg", "--json", "--no-notify", "--outlive-parent", "--rm", "--cwd", record["worktree"]]
         if parent:
             argv += ["--parent", parent]
         space = frontends.Core(self.env).tab_labels().get("herdr.space")
@@ -185,6 +192,11 @@ class CoreControl:
         if not address:
             raise Refused(500, "hc run failed")
         return {"terminal": address}
+
+    def stop(self, record: dict) -> None:
+        if record.get("terminal"):
+            self.run("kill", record["terminal"], timeout=10)
+            self.run("rm", record["terminal"], timeout=10)
 
     def prompt(self, record: dict, text: str) -> None:
         if not record.get("terminal"):
@@ -223,6 +235,8 @@ def _find_text(node) -> str:
 # ---------------------------------------------------------------- routes
 def summary(record: dict, state: Optional[str] = None) -> dict:
     out = {k: record.get(k) for k in ("id", "harness", "branch", "worktree", "status")}
+    if record.get("worktree_removed"):
+        out["worktree_removed"] = True
     if record.get("error"):
         out["error"] = record["error"]
     if state:
@@ -231,7 +245,7 @@ def summary(record: dict, state: Optional[str] = None) -> dict:
 
 
 def live_state(ctx: Context, record: dict) -> str:
-    if record.get("status") in ("awaiting-approval", "denied", "failed", "starting"):
+    if record.get("status") in ("awaiting-approval", "denied", "failed", "starting", "stopped", "removing"):
         return str(record["status"])
     try:
         state = control(ctx).state(record)
@@ -279,7 +293,7 @@ def spawn(ctx: Context, body: dict) -> Result:
     return 202, {**summary(record), "note": "waiting for the user to allow it; poll GET /agents"}
 
 
-def start_background(env: Mapping[str, str], child_id: str) -> None:
+def start_background(env: Mapping[str, str], child_id: str, op: str = "run-spawn") -> None:
     script = core.plugin_root() / "plugin" / "orchestrate.py"
     env = dict(env)
     tty = frontends.tty_path()      # the agent's terminal (we share it), for Herdr Core's blocked flag
@@ -287,7 +301,7 @@ def start_background(env: Mapping[str, str], child_id: str) -> None:
         tty = frontends.controlling_pts()
     if tty:
         env["OMAC_HERDR_TTY"] = tty
-    subprocess.Popen([sys.executable, str(script), "run-spawn", child_id], env=env,
+    subprocess.Popen([sys.executable, str(script), op, child_id], env=env,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True, cwd=str(core.plugin_root()))
 
@@ -341,6 +355,76 @@ def run_spawn(env: Mapping[str, str], child_id: str) -> int:
         registry.update(ctx.state, child_id, status="failed", error=f"launch: {exc}"[:300])
         return 1
     registry.update(ctx.state, child_id, **handle)
+    return 0
+
+
+def stop(ctx: Context, child_id: str, body: dict) -> Result:
+    """Stop an own helper (close its pane/terminal); with remove_worktree, also remove its
+    worktree. The branch always stays (its commits are the helper's result). Uncommitted changes
+    are never discarded without the user: discard_changes asks first."""
+    record = ctx.child(child_id)
+    remove, discard = body.get("remove_worktree") is True, body.get("discard_changes") is True
+    if record.get("status") == "awaiting-approval":
+        raise Refused(409, "the user hasn't answered yet; nothing to stop")
+    if record.get("status") == "removing":
+        raise Refused(409, "already waiting for the user to allow discarding its changes")
+    try:
+        control(ctx).stop(record)
+    except (HerdrError, Refused):
+        pass                                         # already gone
+    if record.get("status") not in ("denied", "failed"):
+        registry.update(ctx.state, child_id, status="stopped")
+    worktree = record.get("worktree")
+    if not remove or record.get("worktree_removed") or not worktree or not os.path.isdir(worktree):
+        return 200, {**summary(ctx.child(child_id)), "stopped": True}
+    if not core.is_within(Path(worktree), core.worktrees_root()):
+        raise Refused(409, "not a helper worktree")
+    ok, changes = gitwt.sandboxed_status(worktree)
+    if not ok:
+        raise Refused(502, "could not check the worktree for uncommitted changes")
+    if changes and not discard:
+        return 409, {**summary(ctx.child(child_id)), "stopped": True,
+                     "error": f"{len(changes)} uncommitted change(s) in the worktree; commit them on the branch "
+                              "first (prompt the helper before stopping it), or ask again with "
+                              "discard_changes: true (the user must allow it)", "changes": changes[:20]}
+    if changes:
+        registry.update(ctx.state, child_id, status="removing", changes=changes[:20])
+        start_background(ctx.env, child_id, "run-remove")
+        return 202, {**summary(ctx.child(child_id)), "note": "waiting for the user to allow discarding the changes"}
+    try:
+        gitwt.remove_worktree(record["repo"], worktree)
+    except gitwt.GitError as exc:
+        raise Refused(500, f"could not remove the worktree: {exc}"[:300])
+    registry.update(ctx.state, child_id, worktree_removed=True)
+    return 200, {**summary(ctx.child(child_id)), "stopped": True, "worktree_removed": True,
+                 "note": f"branch {record.get('branch')} kept"}
+
+
+def run_remove(env: Mapping[str, str], child_id: str) -> int:
+    """Background part of stop with discard_changes: ask, then remove."""
+    from . import relay
+    ctx = Context(env)
+    record = ctx.child(child_id)
+    if record.get("status") != "removing":
+        return 1
+    changes = record.get("changes") or []
+    text = "\n".join([f"A sandboxed {ctx.me.get('harness')} agent wants to remove its helper's worktree",
+                      f"{record['worktree']} (branch {record['branch']} stays),",
+                      f"discarding {len(changes)} uncommitted change(s):", "", *changes[:20]])
+    dialog = relay.Dialog(title=DISCARD_TITLE, text=text, labels=["Discard", "Keep"], default="Keep")
+    try:
+        answer = relay.relay_decision(dialog, env=env, deadline=SPAWN_TIMEOUT)
+    except Exception:                 # fail closed (S6)
+        answer = None
+    if answer != "Discard":
+        registry.update(ctx.state, child_id, status="stopped", error="the user kept the worktree")
+        return 0
+    try:
+        gitwt.remove_worktree(record["repo"], record["worktree"])
+    except gitwt.GitError as exc:
+        registry.update(ctx.state, child_id, status="stopped", error=f"remove: {exc}"[:300])
+        return 1
+    registry.update(ctx.state, child_id, status="stopped", worktree_removed=True, error=None)
     return 0
 
 
@@ -432,6 +516,8 @@ def handle(env: Mapping[str, str], method: str, path: str, query: Mapping[str, s
                 return read(ctx, child, query)
             if action == "wait" and method == "POST":
                 return wait(ctx, child, body)
+            if action == "stop" and method == "POST":
+                return stop(ctx, child, body)
         if parts == ["inbox"]:
             if method == "POST":
                 return inbox_post(ctx, body)

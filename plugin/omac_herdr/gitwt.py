@@ -77,3 +77,24 @@ def add_worktree(repo: str, path: str, branch: str, base: str) -> None:
 
 # Run by the child's launcher inside the sandbox (omac sandbox run), in the new worktree.
 CHECKOUT_ARGV = ["git", "reset", "--quiet", "--hard"]
+
+
+def sandboxed_status(worktree: str, timeout: float = 60) -> "tuple[bool, List[str]]":
+    """`git status` of a helper's worktree, run INSIDE the sandbox: status runs the repo's clean
+    filters (filter.*.clean, from config a sandboxed agent may have written) on changed files.
+    Returns (ok, porcelain lines)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "HC_", "GIT_"))}
+    try:
+        out = subprocess.run(["omac", "sandbox", "run", "--", "git", "status", "--porcelain",
+                              "--untracked-files=all"], cwd=worktree, env=env, capture_output=True,
+                             text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return False, []
+    return out.returncode == 0, [line for line in out.stdout.splitlines() if line.strip()]
+
+
+def remove_worktree(repo: str, path: str) -> None:
+    """Remove a helper's worktree (its branch stays). `--force` because git's own cleanliness
+    check would run `git status` on the host (and with it the repo's filters): callers check
+    with sandboxed_status() first."""
+    git(repo, "worktree", "remove", "--force", path, timeout=120)

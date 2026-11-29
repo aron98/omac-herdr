@@ -225,7 +225,7 @@ def report_with_retry(call, params: dict, attempts: int = 30, delay: float = 1.0
 
 
 # ---------------------------------------------------------------- orchestration
-ORCHESTRATION = re.compile(r"/(agents|inbox)(/[a-z0-9]{10}/(prompt|read|wait))?")
+ORCHESTRATION = re.compile(r"/(agents|inbox)(/[a-z0-9]{10}/(prompt|read|wait|stop))?")
 
 
 def orchestrate(env, method: str, path: str, query: dict, body: dict) -> "tuple[int, dict]":

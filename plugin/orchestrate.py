@@ -3,6 +3,7 @@
   python3 orchestrate.py request        stdin: {"method", "path", "query", "body"}
                                         stdout: {"status": <http status>, "body": {...}}
   python3 orchestrate.py run-spawn ID   background part of POST /agents (started by `request`)
+  python3 orchestrate.py run-remove ID  background part of stop with discard_changes (asks the user)
 
 The environment is the sidecar's (host values only: the agent id, front end, state dir).
 """
@@ -31,9 +32,10 @@ def main(argv) -> int:
             status, out = 400, {"error": f"bad request: {exc}"}
         print(json.dumps({"status": status, "body": out}))
         return 0
-    if len(argv) == 2 and argv[0] == "run-spawn" and core.valid_agent_id(argv[1]):
+    if len(argv) == 2 and argv[0] in ("run-spawn", "run-remove") and core.valid_agent_id(argv[1]):
+        run = orchestrate.run_spawn if argv[0] == "run-spawn" else orchestrate.run_remove
         try:
-            return orchestrate.run_spawn(os.environ, argv[1])
+            return run(os.environ, argv[1])
         except orchestrate.Refused as exc:
             print(f"omac-herdr orchestrate: {exc}", file=sys.stderr)
             return 1

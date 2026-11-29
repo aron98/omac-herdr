@@ -624,6 +624,13 @@ def s_orchestrate(client: Client):
     check("parent lists its helper (running, with a state)",
           re.search(r'"branch": "helper-one"[^}]*"status": "running", "state": "(idle|done|unknown)"', listing),
           listing[-600:])
+    check("parent stopped its helper and removed the worktree",
+          wait_for(lambda: '"worktree_removed": true' in remote(f"herdr pane read {pane} --source recent-unwrapped --lines 200"), 30),
+          remote(f"herdr pane read {pane} --source recent-unwrapped --lines 200")[-600:])
+    check("helper's pane closed", child and wait_for(lambda: child not in pane_states(), 15), str(pane_states()))
+    check("worktree gone, branch kept", not remote(f"ls -d {worktree} 2>/dev/null").strip()
+          and remote(f"git -C {workdir} branch --list helper-one").strip())
+    check("skill visible to Claude Code (~/.claude/skills)", remote("ls ~/.claude/skills/herdr-bridge/SKILL.md 2>/dev/null").strip())
     # second request: the user denies it; nothing is created
     found = wait_for(lambda: decision_panes(pane), 40)
     check("second confirmation shown", found)
@@ -679,6 +686,11 @@ def s_core_orchestrate(client: Client):
     check("parent received the helper's message",
           wait_for(lambda: "hello from the helper" in remote(f"hc read {parent}"), 40), remote(f"hc read {parent}")[-500:])
     check("nothing typed into the parent by Herdr Core (--no-notify)", "<hc>" not in remote(f"hc read {parent}"))
+    check("parent stopped its helper and removed the worktree",
+          wait_for(lambda: '"worktree_removed": true' in remote(f"hc read {parent} --lines 200").replace("\n", ""), 30),
+          remote(f"hc read {parent}")[-500:])
+    if info:
+        check("helper terminal gone", wait_for(lambda: info["address"] not in [t["address"] for t in hc_terminals()], 15))
     ask = wait_for(ask_terminal, 40)
     if ask:
         time.sleep(1)

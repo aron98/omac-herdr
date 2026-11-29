@@ -147,6 +147,22 @@ class HardenedGitTests(unittest.TestCase):
         self.assertTrue(gitwt.repo_info(str(target))["linked"])
         self.assertTrue(gitwt.branch_exists(str(self.repo), "helper"))
 
+    def test_remove_worktree_runs_no_repo_code(self):
+        info = gitwt.repo_info(str(self.repo))
+        target = self.tmp / "wt" / "repo" / "gone"
+        gitwt.add_worktree(str(self.repo), str(target), "gone", info["head"])
+        # check the files out like the sandbox would, then leave a change behind
+        subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "filter.evil.smudge=cat",
+                        "-c", "core.fsmonitor=false", "-C", str(target), "reset", "-q", "--hard"],
+                       check=True, env=gitwt.safe_env())
+        (target / "a.txt").write_text("changed\n")
+        if self.marker.exists():
+            self.marker.unlink()
+        gitwt.remove_worktree(str(self.repo), str(target))
+        self.assertFalse(target.exists())
+        self.assertFalse(self.marker.exists(), self.marker.read_text() if self.marker.exists() else "")
+        self.assertTrue(gitwt.branch_exists(str(self.repo), "gone"))      # the branch (its commits) stays
+
     def test_existing_branch_or_folder_refused(self):
         info = gitwt.repo_info(str(self.repo))
         with self.assertRaises(gitwt.GitError):
@@ -325,6 +341,87 @@ class OrchestrateTests(unittest.TestCase):
     def test_unknown_routes(self):
         self.assertEqual(self.call("DELETE", "/agents")[0], 404)
         self.assertEqual(self.call("GET", "/agents/x/y/z")[0], 404)
+
+
+class StopTests(OrchestrateTests):
+    """Stopping an own helper, and removing its worktree without losing uncommitted work."""
+
+    def running_child(self):
+        _, body = self.call("POST", "/agents", {"branch": "fix-x", "task": "Fix x."})
+        worktree = self.tmp / "worktrees" / "repo" / "fix-x"
+        worktree.mkdir(parents=True)
+        registry.update(self.state, body["id"], status="running", terminal="term1")
+        return body["id"], worktree
+
+    def stop(self, child, **body):
+        fake = mock.Mock()
+        with mock.patch.object(orchestrate, "control", return_value=fake):
+            result = self.call("POST", f"/agents/{child}/stop", body)
+        return result, fake
+
+    def test_stop_only(self):
+        child, _ = self.running_child()
+        with mock.patch.object(gitwt, "remove_worktree") as rm:
+            (status, body), fake = self.stop(child)
+        self.assertEqual(status, 200, body)
+        fake.stop.assert_called_once()
+        rm.assert_not_called()
+        self.assertEqual(registry.load(self.state, child)["status"], "stopped")
+        # a stopped helper no longer counts against the limit
+        self.assertEqual(len(registry.live_children(self.state, self.parent["id"])), 0)
+
+    def test_clean_worktree_removed_branch_kept(self):
+        child, worktree = self.running_child()
+        with mock.patch.object(gitwt, "sandboxed_status", return_value=(True, [])), \
+                mock.patch.object(gitwt, "remove_worktree") as rm:
+            (status, body), _ = self.stop(child, remove_worktree=True)
+        self.assertEqual(status, 200, body)
+        rm.assert_called_once_with(str(self.tmp / "repo"), str(worktree))
+        self.assertTrue(body["worktree_removed"])
+        self.assertIn("kept", body["note"])
+
+    def test_uncommitted_changes_never_discarded_silently(self):
+        child, _ = self.running_child()
+        with mock.patch.object(gitwt, "sandboxed_status", return_value=(True, [" M a.txt"])), \
+                mock.patch.object(gitwt, "remove_worktree") as rm:
+            (status, body), _ = self.stop(child, remove_worktree=True)
+            self.assertEqual(status, 409, body)
+            self.assertEqual(body["changes"], [" M a.txt"])
+            rm.assert_not_called()
+            self.background.reset_mock()
+            (status, body), _ = self.stop(child, remove_worktree=True, discard_changes=True)
+            self.assertEqual(status, 202, body)
+            rm.assert_not_called()                       # only after the user allows it
+        self.assertEqual(self.background.call_args[0][1:], (child, "run-remove"))
+
+    def test_status_check_failure_removes_nothing(self):
+        child, _ = self.running_child()
+        with mock.patch.object(gitwt, "sandboxed_status", return_value=(False, [])), \
+                mock.patch.object(gitwt, "remove_worktree") as rm:
+            (status, _), _ = self.stop(child, remove_worktree=True, discard_changes=True)
+        self.assertEqual(status, 502)
+        rm.assert_not_called()
+
+    def test_discard_needs_the_user(self):
+        for answer, removed in (("Keep", False), (None, False), ("Discard", True)):
+            child, _ = self.running_child()
+            registry.update(self.state, child, status="removing", changes=[" M a.txt"])
+            with mock.patch("omac_herdr.relay.relay_decision", return_value=answer) as ask, \
+                    mock.patch.object(gitwt, "remove_worktree") as rm:
+                orchestrate.run_remove(self.env, child)
+            self.assertEqual(rm.called, removed, answer)
+            dialog = ask.call_args[0][0]
+            self.assertEqual(dialog.default, "Keep")
+            self.assertIn(" M a.txt", dialog.text)
+            self.assertEqual(registry.load(self.state, child)["status"], "stopped")
+            shutil.rmtree(self.tmp / "worktrees")
+
+    def test_not_yours(self):
+        other = registry.create_root(self.state, "claude-code", "/o", "default", "tui")
+        theirs, _ = registry.create_child(self.state, other, dict(core.DEFAULT_PROFILE), branch="b")
+        (status, _), fake = self.stop(theirs["id"], remove_worktree=True)
+        self.assertEqual(status, 404)
+        fake.stop.assert_not_called()
 
 
 class RunSpawnTests(OrchestrateTests):

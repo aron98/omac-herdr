@@ -44,6 +44,8 @@ sidecar:
         approval: none
       - match: "POST /agents/{id}/wait"
         approval: none
+      - match: "POST /agents/{id}/stop"
+        approval: none
       - match: "GET /inbox"
         approval: none
       - match: "POST /inbox"

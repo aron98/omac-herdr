@@ -64,20 +64,54 @@ def config_home() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 
 
-def install_skill() -> List[str]:
-    """Copy the herdr-bridge skill (read-only in the sandbox) and the OpenCode hook."""
+def skill_harnesses() -> List[str]:
+    """Harnesses to install the skill for: those present on this machine (Claude Code at least)."""
+    found = [h for h, binary, home in (("claude-code", "claude", Path.home() / ".claude"),
+                                       ("opencode", "opencode", config_home() / "opencode"))
+             if shutil.which(binary) or home.is_dir()]
+    return found or ["claude-code"]
+
+
+def remove_legacy_skill() -> List[str]:
+    """Drop the pre-0.3 copy in ~/.config/agents/skills (only if it is ours): with it, omac would
+    see the same skill name twice."""
+    legacy = core.legacy_skill_dir()
+    meta = legacy / "omac.yaml"
+    if not meta.is_file() or "author: omac-herdr" not in meta.read_text(encoding="utf-8", errors="ignore"):
+        return []
+    if shutil.which("omac"):
+        subprocess.run(["omac", "deregister", core.SKILL_NAME, "--global", "--yes"],
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    shutil.rmtree(legacy)
+    return [f"removed the old skill copy {legacy}"]
+
+
+def install_skill(harnesses: Optional[List[str]] = None) -> List[str]:
+    """Copy the herdr-bridge skill where each harness's own loader finds it (so the agent sees
+    SKILL.md), and the OpenCode hook. The sidecar never runs from these copies: omac runs a
+    snapshot taken at `omac register` (~/.config/omac/skills-v2), so an agent editing them
+    can't change host code; omac reports the drift instead."""
     source = core.plugin_root() / "skill" / core.SKILL_NAME
-    target = core.skill_dir()
-    if target.exists():
-        shutil.rmtree(target)
-    shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__"))
-    notes = [f"skill copied to {target}"]
+    notes = remove_legacy_skill()
+    for harness in harnesses or skill_harnesses():
+        target = core.skill_dir(harness)
+        if target.exists():
+            shutil.rmtree(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__"))
+        notes.append(f"skill copied to {target}")
     plugins = config_home() / "opencode" / "plugins"
     if shutil.which("opencode") or plugins.parent.is_dir():
         plugins.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / "hooks" / "opencode-herdr-bridge.js", plugins / "omac-herdr-bridge.js")
         notes.append(f"OpenCode hook installed in {plugins}")
     return notes
+
+
+def register_argvs(harnesses: Optional[List[str]] = None) -> List[List[str]]:
+    """`omac register` for each harness's copy (run visibly, so the user sees what omac registers)."""
+    return [["omac", "register", core.SKILL_NAME, "--global", "--harness", core.OMAC_HARNESS_FLAG[h], "--force"]
+            for h in harnesses or skill_harnesses()]
 
 
 def herdr_app_home() -> Path:

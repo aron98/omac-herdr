@@ -1,6 +1,6 @@
 ---
 name: herdr-bridge
-description: Start sandboxed helper agents (Claude Code or OpenCode) that work in parallel on their own git branch and worktree of this repository, give them tasks, check on them, wait for them, and receive their messages. Use it when work splits into independent parts, or when you are a helper agent and need to report back to the agent that started you. Also reports this agent's session to herdr (automatic, via hooks).
+description: Start, coordinate and clean up sandboxed helper agents (sub-agents in their own git worktree and branch of this repository, visible to the user in herdr) - give them tasks, wait for them, read their output, receive their messages, stop them and remove their worktrees. Use it whenever work splits into independent parts that can run in parallel, when the user asks for helper agents, sub-agents, parallel agents or worktree agents, or when you are a helper agent and need to report back to the agent that started you. Also reports this agent's session to herdr (automatic, via hooks).
 compatibility: omac >= 0.14 (sidecar approvals), Python 3.9+ on the host, herdr >= 0.9.5 or Herdr Core >= 0.1.22. Agents must be started with omac-herdr. No network access needed.
 ---
 
@@ -40,11 +40,20 @@ curl -s -H "$H" -X POST "$B/agents/<id>/wait" -d '{"timeout": 25}'   # until idl
 curl -s -H "$H" "$B/agents/<id>/read?lines=80"                # its recent screen text
 curl -s -H "$H" -H "Content-Type: application/json" "$B/agents/<id>/prompt" -d '{"text": "Also update the changelog."}'
 curl -s -H "$H" "$B/inbox"                                    # messages from your helpers (and empties the inbox)
+
+# when a helper is finished: stop it (closes its pane) and remove its worktree; its branch stays
+curl -s -H "$H" -H "Content-Type: application/json" "$B/agents/<id>/stop" -d '{"remove_worktree": true}'
 ```
+
+Stopping without `remove_worktree` keeps the worktree. A worktree with uncommitted changes is
+not removed (`409`, with the changes listed): have the helper commit first (prompt it while it
+is idle), or ask again with `"discard_changes": true`, which the user must allow. Merge or
+delete the helper's branch yourself with git when you are done with it.
 
 States: `awaiting-approval` (the user hasn't answered), `denied`, `starting`, `working`, `idle`,
 `done`, `blocked` (waiting for the user, e.g. an omac network prompt: you can't answer it),
-`exited`, `failed` (see `error`).
+`exited`, `stopped`, `removing` (waiting for the user to allow discarding changes), `failed`
+(see `error`). A helper whose program exits closes its pane.
 
 Write tasks that stand alone: the helper sees only its task, the repository and its branch.
 Tell it to commit on its branch and to report back through the inbox.
@@ -68,6 +77,7 @@ curl -s -H "$H" -H "Content-Type: application/json" "$B/inbox" -d '{"text": "Don
 | `POST` | `/agents/{id}/prompt` | `{"text"}` | only when the helper is `idle`/`done` (else `409`) |
 | `GET` | `/agents/{id}/read?lines=N` | none | `{"text"}` (N ≤ 200) |
 | `POST` | `/agents/{id}/wait` | `{"timeout": ≤25}` | the helper's summary and `state` |
+| `POST` | `/agents/{id}/stop` | `{"remove_worktree"?, "discard_changes"?}` | stops it; `200`, `409` (uncommitted changes) or `202` (waiting for the user) |
 | `POST` | `/inbox` | `{"text"}` | helper → the agent that started it |
 | `GET` | `/inbox` | none | `{"messages": [{"from", "text", "time"}]}` |
 

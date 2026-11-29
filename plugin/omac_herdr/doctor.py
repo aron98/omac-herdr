@@ -53,14 +53,31 @@ def tree_hash(root: Path) -> Optional[str]:
     return digest.hexdigest()
 
 
+def meta_for_hash(text: str) -> str:
+    """omac.yaml without what a package adds (author, its install_scripts block)."""
+    out, skipping = [], False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if skipping and (not stripped or line.startswith("    ")):
+            continue
+        skipping = False
+        if stripped.startswith("install_scripts:"):
+            skipping = True
+            continue
+        if line.startswith("author:"):
+            continue
+        out.append(line.rstrip())
+    return "\n".join(l for l in out if l.strip())
+
+
 def skill_hash(root: Path) -> Optional[str]:
     """The files the skill ships (a package manager's copy may add install scripts, a README)."""
     if not root.is_dir():
         return None
     digest = hashlib.sha256()
-    for name in ("SKILL.md", "omac.yaml"):
-        path = root / name
-        digest.update(name.encode() + (path.read_bytes() if path.is_file() else b"-"))
+    skill_md, meta = root / "SKILL.md", root / "omac.yaml"
+    digest.update(skill_md.read_bytes() if skill_md.is_file() else b"-")
+    digest.update(meta_for_hash(meta.read_text(encoding="utf-8")).encode() if meta.is_file() else b"-")
     for sub in ("scripts", "hooks"):
         digest.update((tree_hash(root / sub) or "-").encode())
     return digest.hexdigest()

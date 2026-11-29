@@ -72,5 +72,27 @@ class WorktreePathTests(unittest.TestCase):
         self.assertIsNone(action.worktree_path({}, {}))
 
 
+
+
+class SkillHashTests(unittest.TestCase):
+    def test_package_additions_ignored(self):
+        import shutil
+        import tempfile
+        from omac_herdr import doctor
+        src = Path(__file__).resolve().parents[1] / "skill" / "omac-herdr"
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "omac-herdr"
+            shutil.copytree(src, copy)
+            (copy / "README.md").write_text("package readme")
+            (copy / "install").mkdir()
+            (copy / "install" / "install.sh").write_text("#!/bin/sh")
+            meta = (copy / "omac.yaml").read_text().replace("author: omac-herdr", "author: tngtech")
+            meta = meta.replace("  limits:", "  install_scripts:\n    macos: install/install.macos.sh\n"
+                                "    linux: install/install.linux.sh\n  limits:")
+            (copy / "omac.yaml").write_text(meta)
+            self.assertEqual(doctor.skill_hash(copy), doctor.skill_hash(src))
+            (copy / "scripts" / "sidecar.py").write_text("changed")
+            self.assertNotEqual(doctor.skill_hash(copy), doctor.skill_hash(src))
+
 if __name__ == "__main__":
     unittest.main()

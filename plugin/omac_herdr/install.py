@@ -38,8 +38,9 @@ PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH
 case "$1" in
   start|resume) exec python3 "$ROOT/plugin/launch.py" "$@" ;;
   doctor) shift; exec python3 "$ROOT/plugin/doctor.py" "$@" ;;
+  cleanup) shift; exec python3 "$ROOT/plugin/cleanup.py" "$@" ;;
   install) shift; exec python3 "$ROOT/plugin/install_core.py" "$@" ;;
-  *) echo "usage: omac-herdr start <claude-code|opencode> | resume --last | doctor | install [--app|--agent]" >&2; exit 2 ;;
+  *) echo "usage: omac-herdr start <claude-code|opencode> | resume --last | doctor | cleanup | install [--app|--agent]" >&2; exit 2 ;;
 esac
 """
 

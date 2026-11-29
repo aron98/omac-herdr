@@ -59,6 +59,19 @@
         ]
       },
       "words": "omac herdr check"
+    },
+    {
+      "title": "omac: clean up (old records, leftover helper worktrees)",
+      "command": "tab.new",
+      "group": "omac",
+      "args": {
+        "argv": [
+          "sh",
+          "-c",
+          "\"$HOME/.local/bin/omac-herdr\" cleanup"
+        ]
+      },
+      "words": "omac herdr cleanup worktree prune"
     }
   ]
 }

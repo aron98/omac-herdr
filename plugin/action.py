@@ -3,6 +3,7 @@
   python3 action.py start [<harness>]   open a tab/split in the focused pane's cwd and launch an agent there
   python3 action.py install-skill       install the herdr-bridge omac skill (+ OpenCode hook) and register it
   python3 action.py doctor              open the doctor report in a popup
+  python3 action.py cleanup             open the cleanup (old records, leftover helper worktrees) in a popup
   python3 action.py worktree-created    (event hook) offer to start an agent in a new worktree
 """
 from __future__ import annotations
@@ -79,6 +80,11 @@ def doctor() -> int:
     return 0
 
 
+def cleanup() -> int:
+    Herdr().call("plugin.pane.open", {"plugin_id": core.PLUGIN_ID, "entrypoint": "cleanup", "placement": "popup"})
+    return 0
+
+
 def worktree_path(context: dict, event: dict) -> "str | None":
     """Find the new worktree's path in herdr's event/context JSON (shape not documented)."""
     for blob in (event, context):
@@ -115,7 +121,7 @@ def worktree_created() -> int:
 
 def main(argv) -> int:
     commands = {"start": lambda: start(argv[1] if len(argv) > 1 else None), "install-skill": install_skill,
-                "doctor": doctor, "worktree-created": worktree_created}
+                "doctor": doctor, "cleanup": cleanup, "worktree-created": worktree_created}
     if not argv or argv[0] not in commands:
         print(__doc__, file=sys.stderr)
         return 2

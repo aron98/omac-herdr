@@ -29,6 +29,12 @@ title = "omac: doctor (check setup and sandbox isolation)"
 contexts = ["workspace", "pane"]
 command = ["python3", "plugin/action.py", "doctor"]
 
+[[actions]]
+id = "cleanup"
+title = "omac: clean up (old records, leftover helper worktrees)"
+contexts = ["workspace", "pane"]
+command = ["python3", "plugin/action.py", "cleanup"]
+
 [[events]]
 on = "worktree.created"
 command = ["python3", "plugin/action.py", "worktree-created"]
@@ -40,6 +46,14 @@ placement = "popup"
 width = "90%"
 height = "85%"
 command = ["python3", "plugin/doctor.py"]
+
+[[panes]]
+id = "cleanup"
+title = "omac-herdr cleanup"
+placement = "popup"
+width = "90%"
+height = "85%"
+command = ["python3", "plugin/cleanup.py"]
 
 # Popup opened by the relay for each omac decision (SPEC §4.2).
 [[panes]]

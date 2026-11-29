@@ -249,6 +249,18 @@ def check_display() -> Optional[Check]:
     return None
 
 
+def check_cleanup() -> Check:
+    from . import cleanup
+    try:
+        items = cleanup.plan(check_worktrees=False)       # no sandbox runs here; cleanup checks them
+    except OSError as exc:
+        return Check(INFO, "cleanup", f"could not check: {exc}")
+    text = cleanup.summary(items)
+    hint = "herdr plugin action invoke omac-herdr.cleanup" if frontends.detect(os.environ) != frontends.CORE \
+        else "omac-herdr cleanup"
+    return Check(INFO, "cleanup", f"{text}; to clean up: {hint}") if text else Check(OK, "cleanup", "nothing left behind")
+
+
 def run_all() -> List[Check]:
     frontend = frontends.detect(os.environ)
     checks: List[Check] = [check_python()]
@@ -266,4 +278,5 @@ def run_all() -> List[Check]:
     display = check_display()
     if display:
         checks.append(display)
+    checks.append(check_cleanup())
     return checks

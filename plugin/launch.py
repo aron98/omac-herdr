@@ -194,11 +194,12 @@ def main(argv=None) -> int:
         if not checkout_in_sandbox(workdir):
             registry.update(state, child["id"], status="failed", error="checkout failed")
             return fail("checking out the worktree failed; not starting the helper agent")
-        record = registry.update(state, child["id"], status="running", started=True)
+        record = registry.update(state, child["id"], status="running", started=True, pid=os.getpid())
     elif resumed is not None:
-        record = registry.update(state, resumed["id"], status="running")
+        record = registry.update(state, resumed["id"], status="running", pid=os.getpid())
     else:
         record = registry.create_root(state, harness, str(workdir), profile_name, frontend)
+        record = registry.update(state, record["id"], pid=os.getpid())   # we exec omac: same pid
     if record is not None:
         env["OMAC_HERDR_AGENT_ID"] = record["id"]
     os.chdir(workdir)

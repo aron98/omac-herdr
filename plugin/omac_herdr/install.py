@@ -49,10 +49,10 @@ def install_wrapper(bin_dir: Optional[Path] = None) -> List[str]:
     file we didn't install."""
     bin_dir = bin_dir or Path.home() / ".local" / "bin"
     target = bin_dir / "omac-herdr"
-    if target.exists() and WRAPPER_MARK not in target.read_text(errors="ignore"):
+    if target.exists() and WRAPPER_MARK not in target.read_text(encoding="utf-8", errors="ignore"):
         raise RuntimeError(f"{target} exists and wasn't installed by omac-herdr; not overwriting it")
     bin_dir.mkdir(parents=True, exist_ok=True)
-    target.write_text(wrapper_text())
+    target.write_text(wrapper_text(), encoding="utf-8")
     target.chmod(0o755)
     notes = [f"command installed: {target}"]
     if str(bin_dir) not in os.environ.get("PATH", "").split(os.pathsep):
@@ -86,16 +86,18 @@ def herdr_app_home() -> Path:
 
 def render_mod(name: str, root: Optional[Path] = None, state: Optional[Path] = None) -> dict:
     """Return {filename: text} for a Core mod with the install paths (`root`, `state`) filled in."""
-    root = root or core.plugin_root()
-    state = state or core.core_state_dir()
-    for path in (root, state):
-        if any(c in str(path) for c in '"\\\n'):
+    # Forward slashes on every platform: the app's file functions take C:/Users/... on Windows,
+    # and a backslash would be an escape inside the JavaScript/JSON strings these paths land in.
+    root_s = (root or core.plugin_root()).as_posix()
+    state_s = (state or core.core_state_dir()).as_posix()
+    for path in (root_s, state_s):
+        if any(c in path for c in '"\\\n'):
             raise ValueError(f"unsupported character in path: {path}")
     files = {}
     for src in sorted((core.plugin_root() / "mod" / name).iterdir()):   # sources: always this checkout
         if src.is_dir():
             continue
-        text = src.read_text().replace("@ROOT@", str(root)).replace("@STATE_DIR@", str(state))
+        text = src.read_text(encoding="utf-8").replace("@ROOT@", root_s).replace("@STATE_DIR@", state_s)
         files[src.name[: -len(".template")] if src.name.endswith(".template") else src.name] = text
     if "mod.json" in files:
         json.loads(files["mod.json"])            # never install a broken manifest
@@ -121,7 +123,7 @@ def install_programs(app_home: Optional[Path] = None) -> List[str]:
     data = {}
     if path.is_file():
         try:
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(encoding="utf-8"))
         except ValueError as exc:
             raise RuntimeError(f"{path} is not valid JSON ({exc}); fix it and run the installer again")
         if not isinstance(data, dict):
@@ -131,10 +133,13 @@ def install_programs(app_home: Optional[Path] = None) -> List[str]:
         raise RuntimeError(f"{path}: \"programs\" must be an object")
     programs.update(program_entries())
     tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, path)
     error = path.with_suffix(".error")
-    return [f"programs updated: {path}" + (f" (the app reports: {error.read_text().strip()})" if error.is_file() else "")]
+    note = f"programs updated: {path}"
+    if error.is_file():
+        note += " (the app reports: " + error.read_text(encoding="utf-8").strip() + ")"
+    return [note]
 
 
 def install_core_mods(app_home: Optional[Path] = None) -> List[str]:
@@ -145,11 +150,18 @@ def install_core_mods(app_home: Optional[Path] = None) -> List[str]:
         target = mods / name
         target.mkdir(parents=True, exist_ok=True)
         for filename, text in render_mod(name).items():
-            (target / filename).write_text(text)
+            (target / filename).write_text(text, encoding="utf-8")
         notes.append(f"mod installed: {target}")
         if shutil.which("herdr-app"):
-            out = subprocess.run(["herdr-app", "check", str(target)], capture_output=True, text=True, timeout=60)
-            notes.append((out.stdout + out.stderr).strip() or f"herdr-app check {name}: exit {out.returncode}")
+            out = subprocess.run(["herdr-app", "check", str(target)], capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace", timeout=60)
+            text = (out.stdout + out.stderr).strip()
+            if out.returncode != 0 and "headless" in text:
+                # e.g. installing over SSH on Windows: no desktop session to load the mod in
+                notes.append(f"herdr-app check skipped (no desktop session here): run "
+                             f"`herdr-app check {target}` in a desktop terminal to verify")
+                continue
+            notes.append(text or f"herdr-app check {name}: exit {out.returncode}")
             if out.returncode != 0:
-                raise RuntimeError(f"herdr-app check failed for {name}: {out.stdout}{out.stderr}")
+                raise RuntimeError(f"herdr-app check failed for {name}: {text}")
     return notes

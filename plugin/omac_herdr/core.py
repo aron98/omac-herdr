@@ -171,7 +171,7 @@ def load_config(path: Optional[Path] = None) -> Dict[str, object]:
     config = dict(DEFAULT_CONFIG)
     if path.is_file():
         try:
-            user = json.loads(path.read_text())
+            user = json.loads(path.read_text(encoding="utf-8"))
         except ValueError as exc:
             raise ConfigError(f"{path}: invalid JSON: {exc}") from exc
         if not isinstance(user, dict):

@@ -264,6 +264,28 @@ class AskKeysTests(unittest.TestCase):
             outside.write_text("{}")
             self.assertIsNone(self.ask.load_request(["--request", str(outside), "--state-dir", tmp]))
 
+    def test_narrow_pane_never_wraps(self):
+        import time
+        req = {"title": "omac: network access", "text": "The sandboxed process is trying to reach:\n\n"
+               "    www.iana.org:443\n\nHow should omac handle this destination? (11 options)",
+               "labels": NET_LABELS, "default": "Deny once", "harness": "claude-code",
+               "workdir": "/home/someone/work/remote-demo", "deadline": time.time() + 52}
+        for cols in (24, 30, 41, 80, 200):
+            lines, rows_of = self.ask.layout(req, cols, 30)
+            for line in lines:
+                self.assertLess(self.ask.visible_len(line), cols, (cols, line))
+            self.assertEqual(len(rows_of), len(NET_LABELS))
+            for selected in (None, "Allow for this session (*.iana.org)"):
+                line = self.ask.status_line(req, selected, "", cols)
+                self.assertLess(self.ask.visible_len(line), cols, (cols, line))
+                self.assertIn("denies in", line)                       # the countdown always shows
+
+    def test_clip_keeps_colour_codes(self):
+        text = f"{self.ask.BOLD}abcdefghij{self.ask.RESET}"
+        clipped = self.ask.clip(text, 5)
+        self.assertEqual(self.ask.visible_len(clipped), 5)
+        self.assertTrue(clipped.startswith(self.ask.BOLD))
+
     def test_countdown(self):
         import time
         self.assertIn("denies in 42 s", self.ask.countdown({"deadline": time.time() + 42}))

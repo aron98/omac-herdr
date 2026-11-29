@@ -25,8 +25,11 @@ inside herdr, also when you're attached over SSH.
   sandboxed agents get a "behind bars" icon. See [SPEC §12](SPEC.md#12-herdr-app--herdr-core-front-end-design).
 - Harnesses: **Claude Code** (`claude-code`) and **OpenCode** (`opencode`)
 - Platforms: Linux and macOS (herdr ≥ 0.9.5, omac ≥ 0.14). Windows: inside WSL2, like omac itself:
-  the herdr TUI running in WSL works as on Linux. The Windows Herdr app with agents in WSL (WSL as a
-  Herdr Core machine) needs decisions on remote machines, which is planned.
+  the herdr TUI running in WSL works as on Linux, and the Windows Herdr app runs agents in WSL as a
+  Herdr Core machine (see below; tested on Windows 11 with WSL2 Ubuntu 24.04). Note: WSLg sets
+  `DISPLAY=:0`, and omac's default environment allowlist passes `DISPLAY` into the sandbox, so
+  sandboxed programs can reach the WSLg X server. That is omac's behaviour, not something this
+  plugin adds; omac-herdr's decisions don't depend on it.
 - Decisions appear in herdr on Linux and macOS (also over SSH). On macOS, an omac dialog we can't
   parse exactly falls back to the native dialog.
 

@@ -1,4 +1,4 @@
-# omac-herdr
+# omac for herdr
 
 Run omac-sandboxed coding agents (Claude Code, OpenCode) in [herdr](https://herdr.dev) and the Herdr app, answer omac's sandbox decisions inside herdr (also over SSH), resume sessions inside the sandbox, and let agents start sandboxed helper agents in their own git worktrees. Source: [aron98/omac-herdr](https://github.com/aron98/omac-herdr).
 
@@ -14,6 +14,19 @@ After installing, start agents from herdr (`herdr plugin action invoke omac-herd
 - "Stop the helper and remove its worktree."
 
 Every helper agent needs your OK in a decision pane that shows its branch and task.
+
+## Approvals
+
+No route asks through omac's own approval dialog, on purpose: it shows only the method and path (not the branch or the task) and offers "always". Instead omac-herdr asks you itself, in the same decision pane as omac's prompts, showing everything that matters, with Allow / Deny only (default Deny, nothing remembered):
+
+| Route | Asks you | Why |
+| --- | --- | --- |
+| `POST /agents` (start a helper agent) | yes, every time: parent, harness, branch, folder and the task | runs an agent in your name |
+| `POST /agents/{id}/stop` with `discard_changes` | yes: the uncommitted changes that would be lost | deletes work |
+| `POST /agents/{id}/stop` with `remove_worktree` on a clean worktree | no | nothing is lost: the branch keeps every commit, the worktree can be re-created |
+| status, session report, list, read, wait, prompt an idle helper, mailbox | no | only the agent's own helpers, nothing leaves the machine |
+
+Helpers run in the same omac sandbox, with their own omac prompts going to you; the agent that started them can't answer those.
 
 ## What gets installed
 

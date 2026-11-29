@@ -105,6 +105,32 @@ def key_from_chunk(data: bytes) -> "str | None":
 
 
 # ---------------------------------------------------------------- drawing
+_SGR = re.compile(r"\033\[[0-9;]*m")
+
+
+def visible_len(text: str) -> int:
+    return len(_SGR.sub("", text))
+
+
+def clip(text: str, width: int) -> str:
+    """Cut `text` to `width` visible characters, keeping colour codes intact. Nothing we draw
+    may be wider than the pane: a wrapped line scrolls the screen (seen in a narrow pane in
+    the Herdr app on Windows: the status line pushed the choices out of view)."""
+    if visible_len(text) <= width:
+        return text
+    out, seen, i = [], 0, 0
+    while i < len(text) and seen < max(0, width - 1):
+        m = _SGR.match(text, i)
+        if m:
+            out.append(m.group(0))
+            i = m.end()
+            continue
+        out.append(text[i])
+        seen += 1
+        i += 1
+    return "".join(out) + "…" + RESET
+
+
 def countdown(req: dict) -> str:
     deadline = req.get("deadline")
     if not isinstance(deadline, (int, float)):
@@ -117,7 +143,7 @@ def countdown(req: dict) -> str:
 def layout(req: dict, cols: int, rows: int) -> "Tuple[List[str], Dict[int, int]]":
     """Lines to draw (top to bottom, one per screen row) and {screen row (1-based): label
     index}. Choices and the status line always fit; the question text is shortened."""
-    width = max(20, cols - 2)
+    width = max(8, cols - 2)
     labels = req["labels"][: len(KEYS)]
     who = " · ".join(x for x in (req.get("harness"), req.get("workdir")) if x)
     head = [f"{BOLD}{req['title']}{RESET}  {DIM}{who}{RESET}"]
@@ -131,8 +157,23 @@ def layout(req: dict, cols: int, rows: int) -> "Tuple[List[str], Dict[int, int]]
     rows_of: Dict[int, int] = {}
     for i, label in enumerate(labels):
         rows_of[len(lines) + 1] = i
-        lines.append(f"  {KEYS[i]}) {label[: max(10, width - 6)]}")
-    return lines, rows_of
+        lines.append(f"  {KEYS[i]}) {label}")
+    return [clip(line, max(1, cols - 1)) for line in lines], rows_of
+
+
+def status_line(req: dict, selected: "str | None", note: str, cols: int) -> str:
+    """Countdown (or note), then the selection, then the hint, as far as they fit; never wider
+    than the pane."""
+    width = max(1, cols - 1)
+    parts = [note or countdown(req)]
+    if selected:
+        parts.append(f"{BOLD}→ {selected}{RESET} {DIM}(Enter){RESET}")
+    for hint in (f"{DIM}click · key + Enter · Enter = default (deny) · Esc = cancel{RESET}",
+                 f"{DIM}click · key+Enter · Esc{RESET}"):
+        if visible_len("   ".join(parts + [hint])) <= width:
+            parts.append(hint)
+            break
+    return clip("   ".join(p for p in parts if p), width)
 
 
 class Screen:
@@ -156,16 +197,14 @@ class Screen:
                 text = f"{REV}{BOLD}▶{text[1:]}{RESET}"
             elif row == self.hover and label is not None:
                 text = f"{REV}{text}{RESET}"
-            out.append(f"\033[{row};1H{text}")
+            out.append(f"\033[{row};1H{clip(text, max(1, cols - 1))}")
         sys.stdout.write("".join(out))
         self.dirty = False
         self.status()
 
     def status(self, note: str = "") -> None:
-        _, rows = shutil.get_terminal_size((80, 24))
-        hint = f"{DIM}click · key + Enter · Enter = default (deny) · Esc = cancel{RESET}"
-        pick = f"  {BOLD}→ {self.selected}{RESET} {DIM}(Enter){RESET}" if self.selected else ""
-        sys.stdout.write(f"\033[{rows};1H\033[K{note or countdown(self.req)}{pick}   {hint}")
+        cols, rows = shutil.get_terminal_size((80, 24))
+        sys.stdout.write(f"\033[{rows};1H\033[K{status_line(self.req, self.selected, note, cols)}")
         sys.stdout.flush()
 
     def clicked(self, y: int) -> "str | None":

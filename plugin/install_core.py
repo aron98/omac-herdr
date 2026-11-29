@@ -53,7 +53,8 @@ def main(argv=None) -> int:
     if not agent:
         return 0
     if not shutil.which("omac"):
-        print("omac-herdr: omac is not installed on this machine; install it, then run this again.", file=sys.stderr)
+        print("omac-herdr: omac is not installed on this machine. Run `python3 "
+              f"{core.plugin_root() / 'plugin' / 'setup.py'}` (it can install omac), then this again.", file=sys.stderr)
         return 1
     print("omac-herdr: registering the herdr-bridge skill with omac …")
     code = 0

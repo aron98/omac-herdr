@@ -5,6 +5,16 @@ description = "Run omac-sandboxed Claude Code / OpenCode agents in herdr; answer
 min_herdr_version = "0.9.5"
 platforms = ["linux", "macos"]
 
+# One-time notice when omac or the skill is missing (never installs anything by itself).
+[[startup]]
+command = ["python3", "plugin/action.py", "startup"]
+
+[[actions]]
+id = "setup"
+title = "omac: set up (install omac if needed, the skill, the command)"
+contexts = ["workspace", "pane"]
+command = ["python3", "plugin/action.py", "setup"]
+
 [[actions]]
 id = "start-claude"
 title = "omac: start Claude Code (sandboxed)"

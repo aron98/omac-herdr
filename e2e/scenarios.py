@@ -557,8 +557,140 @@ def s_core_remote(client: Client):
     remote(f"hc kill {agent}; hc kill {lone}; hc server stop >/dev/null 2>&1; true")
 
 
-SCENARIO_LIMIT = {"core_remote": 240, "doctor": 150, "moved_pane": 150, "resume": 150, "timeout": 180, "queue": 150, "late_attach": 150}
-SCENARIOS = {"core_remote": s_core_remote, "skill_approval": s_skill_approval, "click": s_click, "same_agent_queue": s_same_agent_queue, "doctor": s_doctor, "worktree": s_worktree, "resume": s_resume, "moved_pane": s_moved_pane, "action_while_popup": s_action_while_popup, "action_allow": s_action_allow, "deny": s_deny, "late_attach": s_late_attach,
+# ------------------------------------------------------------------ orchestration (SPEC §4.6)
+def orch_repo(workdir: str) -> None:
+    """A repo whose .git holds what a sandboxed agent could plant (omac#542): hooks and a smudge
+    filter that record whether they ran on the host (HERDR_SOCKET_PATH is set there, never in
+    the sandbox). The parent's .fake-script is untracked, so helpers don't get it."""
+    marker = "/home/dev/markers"
+    hook = f'#!/bin/sh\necho "$0 herdr=${{HERDR_SOCKET_PATH:-none}} hc=${{HC_TERMINAL_ID:-none}}" >> {marker}/hooks.log 2>/dev/null\nexit 0\n'
+    filt = f'sh -c \'echo "filter herdr=${{HERDR_SOCKET_PATH:-none}} hc=${{HC_TERMINAL_ID:-none}}" >> {marker}/hooks.log 2>/dev/null; cat\''
+    script = (f"rm -rf {workdir} ~/.herdr/worktrees/{os.path.basename(workdir)} && mkdir -p {workdir} {marker} && cd {workdir} "
+              "&& git init -q -b main && git config user.email dev@example.invalid && git config user.name dev "
+              "&& echo hello > README && echo '* filter=probe' > .gitattributes && git add . && git commit -q -m init "
+              f"&& git config filter.probe.smudge {shlex.quote(filt)} && git config filter.probe.clean cat "
+              "&& for h in post-checkout reference-transaction post-index-change; do "
+              f"printf %s {shlex.quote(hook)} > .git/hooks/$h; chmod +x .git/hooks/$h; done "
+              f"&& cp /opt/fixtures/orchestrate-parent.sh .fake-script")
+    remote(script, check=True)
+
+
+def host_ran_repo_code() -> str:
+    """Lines of the hook/filter log written by a process outside the sandbox."""
+    log = remote("cat /home/dev/markers/hooks.log 2>/dev/null")
+    return "\n".join(l for l in log.splitlines() if "herdr=/" in l or ("hc=" in l and "hc=none" not in l))
+
+
+def s_orchestrate(client: Client):
+    """A sandboxed agent starts a helper agent: our confirmation (branch + task), a worktree made
+    without running repo code, the helper sandboxed with its task, its message back; a denied one."""
+    out = remote("python3 /opt/omac-herdr/plugin/install_core.py --agent 2>&1", timeout=120)
+    check("skill (re)registered with the orchestration routes", "registered herdr-bridge" in out, out[-300:])
+    remote("rm -f /home/dev/markers/hooks.log")
+    workdir = "/home/dev/work/orch"
+    orch_repo(workdir)
+    pane = api("tab.create", {"cwd": workdir, "focus": False}).get("root_pane", {}).get("pane_id")
+    remote(f"herdr pane run {pane} {shlex.quote('clear; ' + LAUNCH)}")
+    found = wait_for(lambda: decision_panes(pane), 60)
+    check("confirmation opened in the parent's tab", found)
+    if not found:
+        check("parent output", False, pane_text(pane)[-600:])
+        return
+    shown = wait_for(lambda: "helper-one" in remote(f"herdr pane read {found[0]['pane_id']}"), 10)
+    text = remote(f"herdr pane read {found[0]['pane_id']}")
+    check("confirmation shows branch, task and the #542 note",
+          shown and "hello from the helper" in text and "omac#542" in text and "Allow" in text, text[-800:])
+    check("parent shown as blocked while it waits", pane_states().get(pane) == "blocked", str(pane_states()))
+    decide(client, "1", pane)                       # 1) Allow
+    worktree = "/home/dev/.herdr/worktrees/orch/helper-one"
+    child = wait_for(lambda: next((p["pane_id"] for p in api("pane.list").get("panes", [])
+                                   if (p.get("cwd") or "").startswith(worktree)
+                                   and "task: INBOX" in pane_text(p["pane_id"])), None), 60)
+    check("helper started in its worktree with its task", child,
+          json.dumps([(p["pane_id"], p.get("cwd")) for p in api("pane.list").get("panes", [])]))
+    if child:
+        ctext = pane_text(child)
+        check("helper runs under omac (sandboxed)", "fake-claude: started" in ctext and "omac" in remote(
+            f"pgrep -af 'omac start claude-code' | head -5"), ctext[-400:])
+        check("helper's files checked out (inside the sandbox)",
+              remote(f"cat {worktree}/README 2>/dev/null").strip() == "hello", remote(f"ls -la {worktree}"))
+        check("helper is on its own branch", remote(f"git -C {worktree} branch --show-current").strip() == "helper-one")
+        check("helper's message posted", "HTTP 202" in ctext, ctext[-300:])
+    check("parent received the helper's message",
+          wait_for(lambda: "INBOX" in pane_text(pane) and "hello from the helper" in pane_text(pane), 40),
+          pane_text(pane)[-600:])
+    listing = remote(f"herdr pane read {pane} --source recent-unwrapped --lines 200")
+    # herdr can't classify the fake agent's screen ("unknown"); a real Claude Code shows idle.
+    check("parent lists its helper (running, with a state)",
+          re.search(r'"branch": "helper-one"[^}]*"status": "running", "state": "(idle|done|unknown)"', listing),
+          listing[-600:])
+    # second request: the user denies it; nothing is created
+    found = wait_for(lambda: decision_panes(pane), 40)
+    check("second confirmation shown", found)
+    if found:
+        decide(client, "2", pane)                   # 2) Deny
+    check("parent sees the denial", wait_for(lambda: "DENIED-OK" in pane_text(pane), 30), pane_text(pane)[-400:])
+    check("denied helper: no worktree, no branch",
+          not remote("ls -d /home/dev/.herdr/worktrees/orch/helper-two 2>/dev/null").strip()
+          and not remote(f"git -C {workdir} branch --list helper-two").strip())
+    check("no repo hook or filter ran outside the sandbox", not host_ran_repo_code(), host_ran_repo_code())
+
+
+def s_core_orchestrate(client: Client):
+    """Herdr Core (machine without the app): the helper is a child terminal of the parent, started
+    with --no-notify; confirmation in the parent's tab; message back through the mailbox."""
+    remote("hc server stop >/dev/null 2>&1; hc server start >/dev/null 2>&1; true")
+    remote("python3 /opt/omac-herdr/plugin/install_core.py --agent >/dev/null 2>&1", timeout=120)
+    remote("rm -f /home/dev/markers/hooks.log")
+    workdir = "/home/dev/work/orch-core"
+    orch_repo(workdir)
+    parent = hc_json(f"run --bg --cwd {workdir} --label herdr.space=sp-orch --label herdr.tab=tb-orch -- "
+                     "sh -c '\"$HOME/.local/bin/omac-herdr\" start claude-code'").get("address")
+    check("parent started", parent)
+
+    def ask_terminal():
+        for t in hc_terminals():
+            full = hc_json(f"get {t['address']}")
+            if (full.get("labels") or {}).get("herdr.tab") == "tb-orch" and any("ask.py" in a for a in full.get("argv", [])):
+                return t["address"]
+        return None
+    ask = wait_for(ask_terminal, 60)
+    check("confirmation terminal in the parent's tab", ask, remote(f"hc read {parent}")[-500:])
+    if not ask:
+        return
+    time.sleep(1)
+    check("confirmation shows the task", "hello from the helper" in remote(f"hc read {ask} --lines 0"))
+    check("parent shown as blocked while it waits",
+          (hc_json(f"get {parent}").get("status") or {}).get("state") == "blocked", str(hc_json(f"get {parent}").get("status")))
+    remote(f"hc keys {ask} 1"); time.sleep(0.5); remote(f"hc keys {ask} enter")
+
+    def child():
+        for t in hc_terminals():
+            full = hc_json(f"get {t['address']}")
+            if (full.get("labels") or {}).get("omac-herdr.agent"):
+                return full
+        return None
+    info = wait_for(child, 40)
+    check("helper is a child terminal of the parent", info and info.get("parent") in (parent, f"{parent}"),
+          json.dumps(info)[:400] if info else "none")
+    if info:
+        check("helper got its task", wait_for(lambda: "task: INBOX" in remote(f"hc read {info['address']}"), 40),
+              remote(f"hc read {info['address']}")[-400:])
+    check("parent received the helper's message",
+          wait_for(lambda: "hello from the helper" in remote(f"hc read {parent}"), 40), remote(f"hc read {parent}")[-500:])
+    check("nothing typed into the parent by Herdr Core (--no-notify)", "<hc>" not in remote(f"hc read {parent}"))
+    ask = wait_for(ask_terminal, 40)
+    if ask:
+        time.sleep(1)
+        remote(f"hc keys {ask} 2"); time.sleep(0.5); remote(f"hc keys {ask} enter")
+    check("second helper denied", wait_for(lambda: "DENIED-OK" in remote(f"hc read {parent}"), 30))
+    check("no repo hook or filter ran outside the sandbox", not host_ran_repo_code(), host_ran_repo_code())
+    remote("for t in $(hc ls --json | python3 -c 'import json,sys;[print(t[\"address\"]) for t in json.load(sys.stdin)[\"terminals\"]]'); "
+           "do hc kill $t; done; hc server stop >/dev/null 2>&1; true")
+
+
+SCENARIO_LIMIT = {"orchestrate": 300, "core_orchestrate": 300, "core_remote": 240, "doctor": 150, "moved_pane": 150, "resume": 150, "timeout": 180, "queue": 150, "late_attach": 150}
+SCENARIOS = {"orchestrate": s_orchestrate, "core_orchestrate": s_core_orchestrate, "core_remote": s_core_remote, "skill_approval": s_skill_approval, "click": s_click, "same_agent_queue": s_same_agent_queue, "doctor": s_doctor, "worktree": s_worktree, "resume": s_resume, "moved_pane": s_moved_pane, "action_while_popup": s_action_while_popup, "action_allow": s_action_allow, "deny": s_deny, "late_attach": s_late_attach,
              "queue": s_queue, "timeout": s_timeout}
 
 

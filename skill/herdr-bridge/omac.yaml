@@ -1,7 +1,7 @@
 name: herdr-bridge
 type: skill
 version: 0.1.0
-description: Reports this agent's session to herdr so a restored pane resumes it inside the omac sandbox.
+description: Reports this agent's session to herdr so a restored pane resumes it inside the omac sandbox, and lets it start and talk to sandboxed helper agents.
 author: omac-herdr
 
 sidecar:
@@ -20,13 +20,31 @@ sidecar:
     - OMAC_HERDR_STATE_DIR
     - OMAC_HERDR_FRONTEND
     - HC_TERMINAL_ID
+    - HERDR_AGENT
+    - OMAC_HERDR_AGENT_ID
   limits:
     max_body_bytes: 8192
-  # Both routes only describe the agent's own pane, so they run without asking.
+  # /status and /session only describe the agent's own pane. The orchestration routes act
+  # only on this agent's own helper agents; starting one is confirmed by omac-herdr's own
+  # dialog, which shows the branch and task (omac's approval prompt can't show the body).
   # Anything else asks (unlisted routes default to "required").
   approvals:
     endpoints:
       - match: "GET /status"
         approval: none
       - match: "POST /session"
+        approval: none
+      - match: "GET /agents"
+        approval: none
+      - match: "POST /agents"
+        approval: none
+      - match: "POST /agents/{id}/prompt"
+        approval: none
+      - match: "GET /agents/{id}/read"
+        approval: none
+      - match: "POST /agents/{id}/wait"
+        approval: none
+      - match: "GET /inbox"
+        approval: none
+      - match: "POST /inbox"
         approval: none

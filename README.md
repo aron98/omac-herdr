@@ -5,8 +5,8 @@ A [herdr](https://herdr.dev) plugin that runs coding agents sandboxed by
 stays intact: herdr sees and manages each agent, and you answer every sandbox decision
 inside herdr, also when you're attached over SSH.
 
-> **Status: phase 2 of 4.** Starting agents, answering sandbox decisions in herdr, sandboxed
-> restore/resume and the doctor work. Agent orchestration (phase 3) is next.
+> **Status: phase 3 of 4.** Starting agents, answering sandbox decisions in herdr, sandboxed
+> restore/resume, the doctor and helper agents (orchestration) work. Polish (phase 4) is next.
 > See [SPEC.md](SPEC.md) for the design and [notes/findings.md](notes/findings.md) for the research behind it.
 
 ## Why
@@ -112,6 +112,14 @@ description = "omac: start Claude Code (sandboxed)"
   write the plugin or reach herdr.
 - **New worktrees:** when herdr creates a worktree you get a notification. Agents are never started
   automatically, because a new worktree is a new omac project.
+- **Helper agents:** a sandboxed agent can start sandboxed helper agents through the herdr-bridge
+  skill (its `SKILL.md` tells the agent how). Each helper gets a new branch in its own worktree
+  (`~/.herdr/worktrees/<repo>/<branch>`) and appears as its own workspace (herdr) or a child
+  terminal in the agent's space (Herdr app). **You allow every helper** in a decision pane that shows
+  the branch, the folder and the task; Deny (the default) creates nothing. The agent can then read
+  and wait for its own helpers, prompt them when they are idle, and helpers can send it messages.
+  Nothing is ever typed into the agent that started them, helpers' sandbox decisions come to you,
+  and worktrees are never deleted for you. Limits come from profiles (below).
 - **Restore:** after a herdr restart, each agent pane resumes its session with
   `omac continue <harness> -s <id>`, the same harness inside the sandbox. A pane whose session was
   never reported comes back as a plain shell, never as an unsandboxed agent.
@@ -134,6 +142,20 @@ Optional, in `config.json` inside the plugin's config dir (`herdr plugin config-
 - `placement`: `tab` or `split`.
 - `omac_args`: only `--ephemeral-cache` and `--cache-scope=…` are accepted. Flags that weaken the
   sandbox are rejected.
+- `profiles`, `default_profile`: limits for helper agents. A profile sets `max_children` (helpers at a
+  time, default 3), `max_depth` (default 1: helpers can't start their own) and `harnesses`. Start an
+  agent under a profile with `launch.py start claude-code --profile swarm` (or
+  `omac-herdr start claude-code --profile swarm` in Herdr Core); its helpers inherit it.
+
+```json
+{
+  "profiles": {
+    "default": {"max_children": 2},
+    "solo": {"max_children": 0},
+    "swarm": {"max_children": 6, "max_depth": 2}
+  }
+}
+```
 
 ## Layout
 
@@ -172,6 +194,8 @@ The short version (full list in [SPEC.md §2](SPEC.md#2-security-invariants)):
 - Every agent command, including resume, goes through `omac`.
 - Only host-side code answers prompts or talks to herdr, and only for the agent's own pane.
 - Anything an agent can write is treated as untrusted. Any failure denies.
+- Helper agents need your OK every time, and their worktrees are created without running anything
+  the repository defines (hooks, `core.fsmonitor`, filters): files are checked out inside the sandbox.
 
 Related upstream issue: [TNG/oh-my-agentic-coder#542](https://github.com/TNG/oh-my-agentic-coder/issues/542)
 (`.git/hooks` writable from the sandbox in regular checkouts).

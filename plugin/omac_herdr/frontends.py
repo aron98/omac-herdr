@@ -289,7 +289,13 @@ class Core:
         return self._labels
 
     def flag(self, request: Optional[dict] = None) -> "CoreFlag":
-        return CoreFlag(self.hc, self.terminal, tty_path())
+        # The orchestrator's background spawn has no terminal of its own; the request that
+        # started it recorded the agent's (OMAC_HERDR_TTY, set on the host).
+        tty = tty_path()
+        given = self.env.get("OMAC_HERDR_TTY", "")
+        if not tty and re.fullmatch(r"/dev/(pts/[0-9]{1,6}|ttys[0-9]{1,6})", given):
+            tty = given
+        return CoreFlag(self.hc, self.terminal, tty)
 
     def request_fields(self, flag: "CoreFlag") -> Dict[str, object]:
         return {"terminal": self.terminal, "tty": flag.tty, "saved": flag.saved, "ours": flag.ours}
@@ -417,6 +423,20 @@ def close_hc_terminal(hc: str, address: str) -> None:
     """End our decision terminal (it normally exits by itself) and remove it."""
     run([hc, "kill", address], timeout=5)
     run([hc, "rm", address], timeout=5)
+
+
+def controlling_pts(stat: Optional[str] = None) -> Optional[str]:
+    """Linux: the controlling terminal's real name from /proc/self/stat (ttyname() of /dev/tty
+    is just "/dev/tty", which means nothing to another process)."""
+    try:
+        stat = stat if stat is not None else Path("/proc/self/stat").read_text()
+        tty_nr = int(stat.rsplit(")", 1)[1].split()[4])
+    except (OSError, ValueError, IndexError):
+        return None
+    major, minor = (tty_nr >> 8) & 0xfff, (tty_nr & 0xff) | ((tty_nr >> 12) & 0xfff00)
+    if 136 <= major <= 143:
+        return f"/dev/pts/{(major - 136) * 256 + minor}"
+    return None
 
 
 def tty_path() -> Optional[str]:

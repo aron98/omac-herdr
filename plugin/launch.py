@@ -1,7 +1,8 @@
 """Launch or resume an omac-sandboxed agent in the current herdr pane (SPEC §4.1, §4.4).
 
-  python3 launch.py start  <harness> [--workdir DIR] [--dry-run]
-  python3 launch.py resume --harness H --session ID --workdir DIR [--dry-run]
+  python3 launch.py start  <harness> [--workdir DIR] [--profile NAME] [--dry-run]
+  python3 launch.py start  <harness> --child ID      (a helper agent started by the orchestrator)
+  python3 launch.py resume --harness H --session ID --workdir DIR [--agent-id ID] [--dry-run]
 
 This is the single code path for start and resume, so a restored pane always
 gets the same sandboxed setup (S2). It execs omac; omac's own messages
@@ -13,13 +14,14 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
 
 from omac_herdr import core  # noqa: E402
-from omac_herdr import frontends  # noqa: E402
+from omac_herdr import frontends, gitwt, registry  # noqa: E402
 from omac_herdr.herdr import Herdr, HerdrError  # noqa: E402
 
 
@@ -29,6 +31,8 @@ def parse(argv):
     start = sub.add_parser("start")
     start.add_argument("harness", nargs="?")
     start.add_argument("--workdir")
+    start.add_argument("--profile", help="orchestration profile from config.json (default: default_profile)")
+    start.add_argument("--child", help=argparse.SUPPRESS)
     start.add_argument("--dry-run", action="store_true")
     resume = sub.add_parser("resume")
     resume.add_argument("--harness")
@@ -36,8 +40,37 @@ def parse(argv):
     resume.add_argument("--workdir")
     resume.add_argument("--last", action="store_true",
                         help="resume the newest stored session for this folder (Herdr Core)")
+    resume.add_argument("--agent-id", help=argparse.SUPPRESS)
     resume.add_argument("--dry-run", action="store_true")
     return parser.parse_args(argv)
+
+
+def agent_state_dir(frontend: "str | None") -> Path:
+    return core.core_state_dir() if frontend == frontends.CORE else core.state_dir()
+
+
+def child_record(state: Path, child_id: str, harness: str, workdir: Path) -> "tuple[dict | None, str]":
+    """A helper agent's record, written by the orchestrator after the user allowed it.
+    Started once, in its own worktree, with the harness the user saw."""
+    record = registry.load(state, child_id) if core.valid_agent_id(child_id) else None
+    if record is None or not record.get("parent"):
+        return None, "unknown helper agent"
+    if record.get("status") != "starting" or record.get("started"):
+        return None, f"helper agent {child_id} was already started or not allowed"
+    if record.get("harness") != harness:
+        return None, "harness does not match the allowed one"
+    if os.path.realpath(str(record.get("worktree"))) != str(workdir):
+        return None, "not in the helper agent's worktree"
+    return record, ""
+
+
+def checkout_in_sandbox(workdir: Path) -> bool:
+    """Fill the new worktree (added with --no-checkout) inside the sandbox, so filters and
+    other repo-defined commands never run on the host (SPEC §4.6)."""
+    print("omac-herdr: checking out the files (inside the sandbox) …", file=sys.stderr)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "HC_", "GIT_"))}
+    code = subprocess.call(["omac", "sandbox", "run", "--", *gitwt.CHECKOUT_ARGV], cwd=str(workdir), env=env)
+    return code == 0
 
 
 def pane_terminal(pane_id: str) -> "str | None":
@@ -91,6 +124,7 @@ def main(argv=None) -> int:
             if rec is None:
                 return fail("no stored sandboxed session for this folder")
             args.harness, args.session, args.workdir = rec["harness"], rec["session_id"], rec["workdir"]
+            args.agent_id = rec.get("agent_id") if core.valid_agent_id(rec.get("agent_id")) else None
             print(f"omac-herdr: resuming {args.harness} session {args.session}", file=sys.stderr)
         elif not (args.harness and args.session and args.workdir):
             return fail("resume needs --harness, --session and --workdir (or --last)")
@@ -108,7 +142,21 @@ def main(argv=None) -> int:
     if shutil.which("omac") is None:
         return fail("omac is not on PATH")
 
-    extra = core.harness_args(harness)
+    frontend = frontends.detect(os.environ)
+    state = agent_state_dir(frontend)
+    child = None
+    task = None
+    if args.command == "start" and args.child:
+        child, problem = child_record(state, args.child, harness, workdir)
+        if child is None:
+            return fail(f"refusing to start: {problem}")
+        task = child.get("task")
+    try:
+        profile_name = core.profile(config, getattr(args, "profile", None))[0]
+    except core.ConfigError as exc:
+        return fail(str(exc))
+
+    extra = core.harness_args(harness, task=task)
     try:
         if args.command == "start":
             argv_ = core.omac_argv("start", harness, config["omac_args"], harness_args=extra)
@@ -118,7 +166,6 @@ def main(argv=None) -> int:
     except ValueError as exc:
         return fail(str(exc))
 
-    frontend = frontends.detect(os.environ)
     mode = core.effective_relay_mode(str(config["relay"]), sys.platform, frontend)
     env = core.launch_env(os.environ, harness, mode)
     env["OMAC_HERDR_FRONTEND"] = frontend or "none"
@@ -126,6 +173,7 @@ def main(argv=None) -> int:
         env["OMAC_HERDR_STATE_DIR"] = str(core.core_state_dir())
     if args.dry_run:
         print(json.dumps({"argv": argv_, "cwd": str(workdir), "relay": mode, "frontend": frontend,
+                          "profile": profile_name, "child": bool(child),
                           "env": {k: env[k] for k in ("HERDR_AGENT", "OMAC_HERDR_HARNESS", "PATH") if k in env}},
                          indent=2))
         return 0
@@ -136,6 +184,18 @@ def main(argv=None) -> int:
         if terminal:
             env["OMAC_HERDR_TERMINAL"] = terminal   # stable across pane moves (relay + sidecar)
         mark_sandboxed(os.environ["HERDR_PANE_ID"], harness)
+    # Orchestration identity (SPEC §4.6): the sidecar acts only as this agent.
+    if child is not None:
+        if not checkout_in_sandbox(workdir):
+            registry.update(state, child["id"], status="failed", error="checkout failed")
+            return fail("checking out the worktree failed; not starting the helper agent")
+        record = registry.update(state, child["id"], status="running", started=True)
+    elif args.command == "resume" and core.valid_agent_id(args.agent_id or "") and registry.load(state, args.agent_id):
+        record = registry.update(state, args.agent_id, status="running")
+    else:
+        record = registry.create_root(state, harness, str(workdir), profile_name, frontend)
+    if record is not None:
+        env["OMAC_HERDR_AGENT_ID"] = record["id"]
     os.chdir(workdir)
     env["PWD"] = str(workdir)
     if frontend == frontends.CORE and config.get("core_icons", True):

@@ -36,7 +36,13 @@ RELAY_MODES = ("auto", "relay", "observe", "native")
 SANDBOXED_APPS = {"claude-code": "omac-claude-code", "opencode": "omac-opencode"}
 PLACEMENTS = ("tab", "split")
 DEFAULT_CONFIG = {"default_harness": "claude-code", "relay": "auto", "placement": "tab", "omac_args": [],
-                  "core_icons": True}
+                  "core_icons": True, "default_profile": "default", "profiles": {}}
+# Orchestration profiles (SPEC §4.6): limits for agents started under them and their children.
+DEFAULT_PROFILE = {"max_children": 3, "max_depth": 1, "harnesses": ["claude-code", "opencode"]}
+PROFILE_KEYS = {"max_children": (0, 10), "max_depth": (0, 3)}
+NAME_RE = r"[a-z0-9][a-z0-9_-]{0,31}"
+AGENT_ID_RE = r"[a-z0-9]{10}"
+TASK_MAX = 4000
 # Flags users may add to `omac start|continue` via config. Anything that weakens the
 # sandbox (--no-sandbox, --sandbox, --open-port, --inner, ...) is deliberately absent.
 OMAC_ARG_ALLOWLIST = {
@@ -188,7 +194,85 @@ def load_config(path: Optional[Path] = None) -> Dict[str, object]:
     config["omac_args"] = validate_omac_args(config["omac_args"])
     if not isinstance(config["core_icons"], bool):
         raise ConfigError("core_icons must be true or false")
+    config["profiles"] = validate_profiles(config["profiles"])
+    if config["default_profile"] not in config["profiles"]:
+        raise ConfigError(f"default_profile {config['default_profile']!r} is not a profile "
+                          f"(profiles: {', '.join(config['profiles'])})")
     return config
+
+
+def validate_profiles(profiles: object) -> Dict[str, Dict[str, object]]:
+    """{name: {max_children, max_depth, harnesses}}; missing keys take DEFAULT_PROFILE's value.
+    A "default" profile always exists."""
+    if not isinstance(profiles, dict):
+        raise ConfigError("profiles must be an object")
+    out = {"default": dict(DEFAULT_PROFILE)}
+    for name, prof in profiles.items():
+        if not isinstance(name, str) or not re.fullmatch(NAME_RE, name):
+            raise ConfigError(f"profiles: invalid name {name!r} (lowercase letters, digits, - and _)")
+        if not isinstance(prof, dict):
+            raise ConfigError(f"profiles.{name}: expected an object")
+        unknown = set(prof) - set(DEFAULT_PROFILE)
+        if unknown:
+            raise ConfigError(f"profiles.{name}: unknown keys: {', '.join(sorted(unknown))}")
+        merged = {**DEFAULT_PROFILE, **prof}
+        for key, (low, high) in PROFILE_KEYS.items():
+            value = merged[key]
+            if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+                raise ConfigError(f"profiles.{name}.{key} must be a whole number from {low} to {high}")
+        harnesses = merged["harnesses"]
+        if not isinstance(harnesses, list) or not all(isinstance(h, str) for h in harnesses):
+            raise ConfigError(f"profiles.{name}.harnesses must be a list of harness names")
+        try:
+            merged["harnesses"] = sorted({normalize_harness(h) for h in harnesses})
+        except ValueError as exc:
+            raise ConfigError(f"profiles.{name}.harnesses: {exc}") from exc
+        out[name] = merged
+    return out
+
+
+def profile(config: Mapping[str, object], name: Optional[str] = None) -> "tuple[str, Dict[str, object]]":
+    """(name, limits) of a profile; unknown names raise ConfigError (never fall back to looser limits)."""
+    profiles = config["profiles"]
+    name = name or str(config["default_profile"])
+    if name not in profiles:   # type: ignore[operator]
+        raise ConfigError(f"unknown profile {name!r} (profiles: {', '.join(profiles)})")  # type: ignore[arg-type]
+    return name, profiles[name]   # type: ignore[index]
+
+
+# ---------------------------------------------------------------- orchestration
+def valid_agent_id(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(AGENT_ID_RE, value) is not None
+
+
+def valid_branch(name: object) -> bool:
+    """A conservative subset of git's ref rules: lowercase-ish words separated by / - _ .,
+    no leading -, no .., no //, no .lock, at most 64 characters."""
+    return (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,63}", name) is not None
+            and ".." not in name and "//" not in name and not name.endswith(("/", ".", ".lock"))
+            and "/." not in name and "@{" not in name)
+
+
+def branch_slug(branch: str) -> str:
+    """herdr's folder name for a branch (src/worktree.rs branch_to_path_slug)."""
+    slug = re.sub(r"[^a-z0-9]+", "-", branch.lower()).strip("-")
+    return slug or "worktree"
+
+
+def worktrees_root() -> Path:
+    return Path.home() / ".herdr" / "worktrees"
+
+
+def clean_task(task: object) -> Optional[str]:
+    """The task text for a child: printable text (newlines and tabs allowed), at most TASK_MAX.
+    It becomes one argv element of the harness, so it must not look like an option ("-…")."""
+    if not isinstance(task, str):
+        return None
+    task = task.replace("\r\n", "\n").strip()
+    if (not task or len(task) > TASK_MAX or task.startswith("-")
+            or re.search(r"[\x00-\x08\x0b-\x1f\x7f]", task)):
+        return None
+    return task
 
 
 def validate_omac_args(args: object) -> List[str]:
@@ -257,13 +341,19 @@ def claude_settings() -> str:
     return json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}, separators=(",", ":"))
 
 
-def harness_args(harness: str, skill: Optional[Path] = None) -> List[str]:
+def harness_args(harness: str, skill: Optional[Path] = None, task: Optional[str] = None) -> List[str]:
     """Extra harness args. Claude gets the session hook inline via --settings, so
     nothing is written to the agent-writable ~/.claude and the hook definition
-    always comes from the host. OpenCode loads its hook as a plugin (SPEC §4.3)."""
-    if normalize_harness(harness) == "claude-code" and skill_installed(skill):
-        return ["--settings", claude_settings()]
-    return []
+    always comes from the host. OpenCode loads its hook as a plugin (SPEC §4.3).
+    `task` (a child's first prompt, SPEC §4.6) is passed as one argv element, never
+    typed into a terminal."""
+    harness = normalize_harness(harness)
+    args: List[str] = []
+    if harness == "claude-code" and skill_installed(skill):
+        args += ["--settings", claude_settings()]
+    if task is not None:
+        args += ["--prompt", task] if harness == "opencode" else [task]
+    return args
 
 
 def launch_env(base: Mapping[str, str], harness: str, relay_mode: str,

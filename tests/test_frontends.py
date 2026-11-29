@@ -256,5 +256,14 @@ class CoreRelayRoundTripTests(unittest.TestCase):
             relay.relay_decision(dialog, env=env, poll=0.05)
 
 
+
+class ControllingPtsTests(unittest.TestCase):
+    def test_from_proc_stat(self):
+        from omac_herdr.frontends import controlling_pts
+        # tty_nr 34822 = major 136, minor 6 -> /dev/pts/6; a command name with spaces and ")"
+        self.assertEqual(controlling_pts("123 (py thon) x) S 1 123 123 34822 0"), "/dev/pts/6")
+        self.assertEqual(controlling_pts("1 (x) S 0 1 1 0 0"), None)          # no terminal
+        self.assertEqual(controlling_pts("garbage"), None)
+
 if __name__ == "__main__":
     unittest.main()

@@ -50,6 +50,7 @@ jobs:
   unit-wsl:
     name: unit (windows, WSL Ubuntu 24.04)
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - name: Keep LF line endings in the checkout
         run: git config --global core.autocrlf false
@@ -57,12 +58,14 @@ jobs:
       - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
         with:
           distribution: Ubuntu-24.04
-          additional-packages: python3 nodejs curl
+          # No apt: WSL on the hosted runners sometimes has no network (archive.ubuntu.com
+          # unreachable). Ubuntu 24.04 ships Python 3.12; the Node test skips without node
+          # and runs in the Linux jobs.
       - name: Unit tests inside WSL
         shell: wsl-bash {0}
         run: |
           uname -r                      # WSL version shows here (GitHub runners may only offer WSL 1)
-          python3 --version && node --version
+          python3 --version; node --version 2>/dev/null || echo "node: not installed (hook test skipped here)"
           cp -r "$PWD" ~/repo && cd ~/repo   # Linux filesystem: no drvfs permission or lock quirks
           python3 -m unittest discover -s tests -v
 

@@ -4,7 +4,8 @@
 # usage: tests/e2e_install.sh [<skill-dir>]
 set -uo pipefail
 SRC="$(cd "${1:-$(dirname "$0")/..}" && pwd -P)"
-T="$(mktemp -d "${TMPDIR:-/tmp}/omac-herdr-e2e.XXXXXX")"
+# Not under /tmp: the installer refuses temp dirs (a sandbox can write them).
+T="$(mktemp -d "$HOME/.omac-herdr-e2e.XXXXXX")"
 export HOME="$T/home"; mkdir -p "$HOME/.claude/skills"
 unset XDG_DATA_HOME XDG_CONFIG_HOME XDG_STATE_HOME HERDR_APP_HOME
 export PATH="$(printf %s "$PATH" | tr ':' '\n' | grep -v '/herdr' | paste -sd: -)"   # keep the user's herdr out

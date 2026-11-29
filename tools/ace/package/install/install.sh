@@ -44,7 +44,7 @@ if command -v herdr > /dev/null; then
         "") herdr plugin link "$ROOT" > /dev/null && say "herdr plugin linked from $ROOT" \
                 || say "note: could not link the herdr plugin (run: herdr plugin link $ROOT)" ;;
         "$DATA"/*) if [ "$linked" != "$ROOT" ]; then
-                herdr plugin unlink omac-herdr > /dev/null 2>&1 || true
+                herdr plugin uninstall omac-herdr > /dev/null 2>&1 || true   # works without a running server (unlink does not)
                 herdr plugin link "$ROOT" > /dev/null && say "herdr plugin now linked from $ROOT"
             fi ;;
         *) say "the herdr plugin is installed from elsewhere ($linked); leaving it" ;;

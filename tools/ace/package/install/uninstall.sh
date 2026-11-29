@@ -13,7 +13,7 @@ if [ -n "$(find "$DATA/harnesses" -type f 2> /dev/null | head -n 1)" ]; then
     exit 0
 fi
 linked="$(herdr_linked_path)"
-case "$linked" in "$DATA"/*) herdr plugin unlink omac-herdr > /dev/null 2>&1 && say "herdr plugin unlinked" ;; esac
+case "$linked" in "$DATA"/*) herdr plugin uninstall omac-herdr > /dev/null 2>&1 && say "herdr plugin unlinked" ;; esac
 if [ -f "$ROOT/plugin/install_core.py" ]; then
     python3 "$ROOT/plugin/install_core.py" --uninstall
 fi

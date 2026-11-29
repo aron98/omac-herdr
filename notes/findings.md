@@ -112,3 +112,29 @@ V = verified by running it, C = read in code/docs, I = inference.
 ## Claude / OpenCode hooks
 - C: claude `--settings <file-or-json>` loads extra settings (so hooks don't need to be written to `~/.claude`). omac passes args after `--` to the harness.
 - C: herdr's official claude hook no-ops without `HERDR_ENV`/`HERDR_SOCKET_PATH`/`HERDR_PANE_ID` (all stripped in the sandbox).
+
+## Phase 3/4 findings (2026-11-29)
+
+- **git runs repo hooks even for `git worktree add --no-checkout`**: `reference-transaction` fires on the new
+  branch. A sandboxed parent in a normal checkout can plant it (omac#542), so host-side git always runs with
+  `-c core.hooksPath=/dev/null -c core.fsmonitor=false` and no inherited `GIT_*` (tests/test_orchestrate.py
+  fails without them). `git status` / `git worktree remove` (without `--force`) run `filter.*.clean`: those
+  checks run inside the sandbox.
+- **herdr's `worktree.create` runs plain host git** (`trust_repository` only adds `safe.directory`), so we
+  create worktrees ourselves and only `worktree.open` them.
+- **omac's facade answers a sidecar within 30 s** (`ResponseHeaderTimeout`): spawning returns at once and
+  runs in the background; waits are capped at 25 s.
+- **omac's approval dialog shows method + path only** (not the body) and offers "always": unsuitable for
+  confirming a helper agent; omac-herdr asks through its own decision UI.
+- **A sidecar gets only PATH, HOME, USER, LANG, LC_*, TMPDIR + `env_passthrough`.** It shares the agent's
+  controlling terminal; on Linux `ttyname(/dev/tty)` is `/dev/tty`, the real pts comes from `/proc/self/stat`.
+- **Claude Code doesn't read omac's shared `~/.config/agents/skills`**: skills go into each harness's own dir
+  and are registered per harness (`--harness claude|opencode`). Safe even though `~/.claude` is writable in the
+  sandbox: omac runs sidecars from the snapshot in `~/.config/omac/skills-v2`.
+- **`claude <word>` runs a subcommand** (`update`, `doctor`, `mcp`): a helper's task needs at least two words.
+- **The Herdr app shows a child terminal labelled only with the parent's `herdr.space` as a subpane** of the
+  parent (verified on macOS).
+- **`herdr plugin unlink` needs a running server; `herdr plugin uninstall <id>` removes a linked plugin
+  without one.**
+- **A fresh HOME shows herdr's first-run onboarding in the client**, which takes all key presses until
+  dismissed: the e2e client uses its own config (`onboarding = false`). This only showed up in CI.

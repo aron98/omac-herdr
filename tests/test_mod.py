@@ -36,6 +36,15 @@ class ModTests(unittest.TestCase):
         line = next(l for l in files["main.js"].splitlines() if l.startswith("const DIR"))
         self.assertEqual(line, 'const DIR = "C:/Users/me/.local/state/omac-herdr/requests";')
 
+    def test_installer_io_is_explicitly_utf8(self):
+        """Windows defaults to cp1252: every file read/write in the installer path must say
+        utf-8 (the mod contains characters like ⏱; a real Windows 11 install failed on it)."""
+        import re
+        for rel in ("plugin/omac_herdr/install.py", "plugin/omac_herdr/core.py"):
+            src = (ROOT / rel).read_text(encoding="utf-8")
+            for call in re.findall(r"\.(?:read_text|write_text)\([^\n]*", src):
+                self.assertIn('encoding="utf-8"', call, f"{rel}: {call}")
+
     def test_requests_only_from_state_dir(self):
         self.assertIn('const DIR = "@STATE_DIR@/requests"', self.source())
         self.assertNotIn("terminals()", self.source())      # content never comes from terminal data

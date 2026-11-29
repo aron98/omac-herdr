@@ -49,10 +49,10 @@ def install_wrapper(bin_dir: Optional[Path] = None) -> List[str]:
     file we didn't install."""
     bin_dir = bin_dir or Path.home() / ".local" / "bin"
     target = bin_dir / "omac-herdr"
-    if target.exists() and WRAPPER_MARK not in target.read_text(errors="ignore"):
+    if target.exists() and WRAPPER_MARK not in target.read_text(encoding="utf-8", errors="ignore"):
         raise RuntimeError(f"{target} exists and wasn't installed by omac-herdr; not overwriting it")
     bin_dir.mkdir(parents=True, exist_ok=True)
-    target.write_text(wrapper_text())
+    target.write_text(wrapper_text(), encoding="utf-8")
     target.chmod(0o755)
     notes = [f"command installed: {target}"]
     if str(bin_dir) not in os.environ.get("PATH", "").split(os.pathsep):
@@ -97,7 +97,7 @@ def render_mod(name: str, root: Optional[Path] = None, state: Optional[Path] = N
     for src in sorted((core.plugin_root() / "mod" / name).iterdir()):   # sources: always this checkout
         if src.is_dir():
             continue
-        text = src.read_text().replace("@ROOT@", root_s).replace("@STATE_DIR@", state_s)
+        text = src.read_text(encoding="utf-8").replace("@ROOT@", root_s).replace("@STATE_DIR@", state_s)
         files[src.name[: -len(".template")] if src.name.endswith(".template") else src.name] = text
     if "mod.json" in files:
         json.loads(files["mod.json"])            # never install a broken manifest
@@ -123,7 +123,7 @@ def install_programs(app_home: Optional[Path] = None) -> List[str]:
     data = {}
     if path.is_file():
         try:
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(encoding="utf-8"))
         except ValueError as exc:
             raise RuntimeError(f"{path} is not valid JSON ({exc}); fix it and run the installer again")
         if not isinstance(data, dict):
@@ -133,10 +133,13 @@ def install_programs(app_home: Optional[Path] = None) -> List[str]:
         raise RuntimeError(f"{path}: \"programs\" must be an object")
     programs.update(program_entries())
     tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, path)
     error = path.with_suffix(".error")
-    return [f"programs updated: {path}" + (f" (the app reports: {error.read_text().strip()})" if error.is_file() else "")]
+    note = f"programs updated: {path}"
+    if error.is_file():
+        note += " (the app reports: " + error.read_text(encoding="utf-8").strip() + ")"
+    return [note]
 
 
 def install_core_mods(app_home: Optional[Path] = None) -> List[str]:
@@ -147,7 +150,7 @@ def install_core_mods(app_home: Optional[Path] = None) -> List[str]:
         target = mods / name
         target.mkdir(parents=True, exist_ok=True)
         for filename, text in render_mod(name).items():
-            (target / filename).write_text(text)
+            (target / filename).write_text(text, encoding="utf-8")
         notes.append(f"mod installed: {target}")
         if shutil.which("herdr-app"):
             out = subprocess.run(["herdr-app", "check", str(target)], capture_output=True, text=True, timeout=60)

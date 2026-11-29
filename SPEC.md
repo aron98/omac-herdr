@@ -548,7 +548,8 @@ Herdr Core already has parent/child terminals, `hc send` and `hc wait`. Inside o
 (S1, verified). The orchestrator (§4.6) maps the routes onto `hc run --bg --parent <agent> --no-notify
 --outlive-parent` (always running `launch.py start --child`), `hc send --if idle`, `hc get` and `hc read`, for
 the caller's own children only (from our records; the core's `parent` link is shown in the app but not
-trusted for access).
+trusted for access). Verified with the Herdr app (macOS): a child terminal labelled only with the parent's
+`herdr.space` appears as a subpane of the parent.
 
 ### 12.7 Spike results (2026-11-27, live Herdr Core 0.1.22 + app, macOS)
 

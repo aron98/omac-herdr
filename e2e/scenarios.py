@@ -25,7 +25,7 @@ import time
 
 E2E = os.path.dirname(os.path.abspath(__file__))
 SSH = os.path.join(E2E, "ssh.sh")
-TARGET = f"ssh://dev@127.0.0.1:{os.environ.get('E2E_PORT', '2222')}"
+TARGET = f"ssh://dev@{os.environ.get('E2E_HOST', '127.0.0.1')}:{os.environ.get('E2E_PORT', '2222')}"
 LAUNCH = "python3 /opt/omac-herdr/plugin/launch.py start claude-code"
 PROMPT_MARKER = "Press a key to select"
 ANSI = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-B]|\x1b\][^\x07]*\x07|\x1b[=>]")
@@ -83,7 +83,10 @@ class Client:
     def __init__(self):
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
-            env = dict(os.environ, PATH=os.path.join(E2E, "sshwrap") + os.pathsep + os.environ["PATH"])
+            # Its own client config: no first-run onboarding screen (it would swallow the keys on a
+            # fresh HOME, e.g. in CI) and none of the developer's own keybindings.
+            env = dict(os.environ, PATH=os.path.join(E2E, "sshwrap") + os.pathsep + os.environ["PATH"],
+                       HERDR_CONFIG_PATH=os.path.join(E2E, "client-config.toml"))
             os.execvpe("herdr", ["herdr", "--remote", TARGET], env)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 160, 0, 0))
         self.buf = b""

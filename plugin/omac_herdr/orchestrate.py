@@ -255,8 +255,9 @@ def spawn(ctx: Context, body: dict) -> Result:
     if not core.valid_branch(branch):
         raise Refused(400, "branch: letters, digits and . _ / - (max 64, no '..', no leading '-')")
     task = core.clean_task(body.get("task"))
-    if task is None:
-        raise Refused(400, f"task: non-empty text, at most {core.TASK_MAX} characters, not starting with '-'")
+    # More than one word: `claude <word>` would run a Claude Code subcommand (update, doctor, mcp…).
+    if task is None or len(task.split()) < 2:
+        raise Refused(400, f"task: at least two words, at most {core.TASK_MAX} characters, not starting with '-'")
     workdir = ctx.me.get("workdir")
     if not isinstance(workdir, str) or not os.path.isabs(workdir):
         raise Refused(409, "unknown workdir")

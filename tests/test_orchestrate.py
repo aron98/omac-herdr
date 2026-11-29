@@ -254,27 +254,28 @@ class OrchestrateTests(unittest.TestCase):
         self.assertEqual(self.background.call_args[0][1], body["id"])
 
     def test_spawn_validation(self):
-        for body, code in (({"branch": "-x", "task": "t"}, 400), ({"branch": "ok", "task": "-p x"}, 400),
-                           ({"branch": "ok", "task": "t", "harness": "codex"}, 400),
-                           ({"branch": "ok"}, 400), ({"task": "t"}, 400)):
+        for body, code in (({"branch": "-x", "task": "do t"}, 400), ({"branch": "ok", "task": "-p x"}, 400),
+                           ({"branch": "ok", "task": "update"}, 400),
+                           ({"branch": "ok", "task": "do t", "harness": "codex"}, 400),
+                           ({"branch": "ok"}, 400), ({"task": "do t"}, 400)):
             with self.subTest(body=body):
                 self.assertEqual(self.call("POST", "/agents", body)[0], code)
         self.background.assert_not_called()
 
     def test_spawn_harness_not_in_profile(self):
         with mock.patch.object(core, "load_config", return_value=cfg(default={"harnesses": ["opencode"]})):
-            status, body = self.call("POST", "/agents", {"branch": "ok", "task": "t", "harness": "claude-code"})
+            status, body = self.call("POST", "/agents", {"branch": "ok", "task": "do t", "harness": "claude-code"})
         self.assertEqual(status, 403, body)
 
     def test_spawn_limit(self):
         for i in range(3):
-            self.assertEqual(self.call("POST", "/agents", {"branch": f"b{i}", "task": "t"})[0], 202)
-        status, body = self.call("POST", "/agents", {"branch": "b9", "task": "t"})
+            self.assertEqual(self.call("POST", "/agents", {"branch": f"b{i}", "task": "do t"})[0], 202)
+        status, body = self.call("POST", "/agents", {"branch": "b9", "task": "do t"})
         self.assertEqual(status, 429, body)
 
     def test_existing_folder_refused(self):
         (self.tmp / "worktrees" / "repo" / "taken").mkdir(parents=True)
-        self.assertEqual(self.call("POST", "/agents", {"branch": "taken", "task": "t"})[0], 409)
+        self.assertEqual(self.call("POST", "/agents", {"branch": "taken", "task": "do t"})[0], 409)
 
     def test_only_own_children(self):
         other = registry.create_root(self.state, "claude-code", "/o", "default", "tui")
@@ -286,7 +287,7 @@ class OrchestrateTests(unittest.TestCase):
         self.assertEqual(self.call("GET", "/agents")[1], {"agents": []})
 
     def test_prompt_only_when_idle(self):
-        _, body = self.call("POST", "/agents", {"branch": "b", "task": "t"})
+        _, body = self.call("POST", "/agents", {"branch": "b", "task": "do t"})
         status, out = self.call("POST", f"/agents/{body['id']}/prompt", {"text": "more"})
         self.assertEqual(status, 409, out)          # still awaiting approval
         registry.update(self.state, body["id"], status="running", terminal="term1")
@@ -300,7 +301,7 @@ class OrchestrateTests(unittest.TestCase):
             fake.prompt.assert_called_once()
 
     def test_inbox_child_to_parent(self):
-        _, body = self.call("POST", "/agents", {"branch": "b", "task": "t"})
+        _, body = self.call("POST", "/agents", {"branch": "b", "task": "do t"})
         child_env = {**self.env, "OMAC_HERDR_AGENT_ID": body["id"]}
         self.assertEqual(self.call("POST", "/inbox", {"text": "done"}, env=child_env)[0], 202)
         self.assertEqual(self.call("POST", "/inbox", {"text": "x"})[0], 409)       # the root has no parent
@@ -309,7 +310,7 @@ class OrchestrateTests(unittest.TestCase):
         self.assertEqual(out["messages"][0]["from"], body["id"])
 
     def test_read_and_wait_bounds(self):
-        _, body = self.call("POST", "/agents", {"branch": "b", "task": "t"})
+        _, body = self.call("POST", "/agents", {"branch": "b", "task": "do t"})
         registry.update(self.state, body["id"], status="running", terminal="term1")
         fake = mock.Mock()
         fake.read.return_value = "screen"

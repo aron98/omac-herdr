@@ -86,16 +86,18 @@ def herdr_app_home() -> Path:
 
 def render_mod(name: str, root: Optional[Path] = None, state: Optional[Path] = None) -> dict:
     """Return {filename: text} for a Core mod with the install paths (`root`, `state`) filled in."""
-    root = root or core.plugin_root()
-    state = state or core.core_state_dir()
-    for path in (root, state):
-        if any(c in str(path) for c in '"\\\n'):
+    # Forward slashes on every platform: the app's file functions take C:/Users/... on Windows,
+    # and a backslash would be an escape inside the JavaScript/JSON strings these paths land in.
+    root_s = (root or core.plugin_root()).as_posix()
+    state_s = (state or core.core_state_dir()).as_posix()
+    for path in (root_s, state_s):
+        if any(c in path for c in '"\\\n'):
             raise ValueError(f"unsupported character in path: {path}")
     files = {}
     for src in sorted((core.plugin_root() / "mod" / name).iterdir()):   # sources: always this checkout
         if src.is_dir():
             continue
-        text = src.read_text().replace("@ROOT@", str(root)).replace("@STATE_DIR@", str(state))
+        text = src.read_text().replace("@ROOT@", root_s).replace("@STATE_DIR@", state_s)
         files[src.name[: -len(".template")] if src.name.endswith(".template") else src.name] = text
     if "mod.json" in files:
         json.loads(files["mod.json"])            # never install a broken manifest

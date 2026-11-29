@@ -29,6 +29,13 @@ class ModTests(unittest.TestCase):
                 self.assertNotIn("@ROOT@", text, filename)
                 self.assertNotIn("@STATE_DIR@", text, filename)
 
+    def test_windows_paths_render_with_forward_slashes(self):
+        from pathlib import PureWindowsPath
+        files = install.render_mod("omac-herdr", root=PureWindowsPath("C:\\Users\\me\\omac-herdr"),
+                                   state=PureWindowsPath("C:\\Users\\me\\.local\\state\\omac-herdr"))
+        line = next(l for l in files["main.js"].splitlines() if l.startswith("const DIR"))
+        self.assertEqual(line, 'const DIR = "C:/Users/me/.local/state/omac-herdr/requests";')
+
     def test_requests_only_from_state_dir(self):
         self.assertIn('const DIR = "@STATE_DIR@/requests"', self.source())
         self.assertNotIn("terminals()", self.source())      # content never comes from terminal data

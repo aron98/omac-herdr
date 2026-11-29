@@ -215,10 +215,12 @@ def dialog_timeout(title: str) -> int:
     return 60
 
 
-def relay_decision(dialog: Dialog, env=os.environ, poll: float = 0.5) -> Optional[str]:
+def relay_decision(dialog: Dialog, env=os.environ, poll: float = 0.5,
+                   deadline: Optional[float] = None) -> Optional[str]:
     """Show `dialog` in the front end's decision UI and wait for the answer. Returns a label
     from dialog.labels, or None (= Cancel/deny). Blocks until answered; omac's own timeout
-    kills us, and the reaper then cleans up."""
+    kills us, and the reaper then cleans up. With `deadline` (seconds; for our own questions,
+    which no omac timer ends) we give up after that long and return None (deny)."""
     fe = frontends.for_env(env)
     if fe is None:
         return None
@@ -230,7 +232,7 @@ def relay_decision(dialog: Dialog, env=os.environ, poll: float = 0.5) -> Optiona
     req = {"id": uuid.uuid4().hex, "frontend": fe.kind, "title": dialog.title, "text": dialog.text,
            "labels": dialog.labels, "default": dialog.default, "harness": env.get("OMAC_HERDR_HARNESS"),
            "workdir": env.get("PWD"), "relay_pid": os.getpid(), "created": time.time()}
-    req["deadline"] = req["created"] + dialog_timeout(dialog.title)
+    req["deadline"] = req["created"] + (deadline if deadline is not None else dialog_timeout(dialog.title))
     flag.block(dialog.title)                       # before writing: Core saves the agent's status here
     req.update(fe.request_fields(flag))
     req_file = requests / f"{req['id']}.json"
@@ -246,6 +248,8 @@ def relay_decision(dialog: Dialog, env=os.environ, poll: float = 0.5) -> Optiona
             if hold:
                 _acquire(lock, poll, flag)
             while not answer_path(req_file).exists():
+                if deadline is not None and time.time() > req["deadline"]:
+                    return None                    # our own timeout: deny (finally cleans up)
                 if hold:
                     had = getattr(fe, "ask_pane", None)
                     fe.ensure_ask(req_file)

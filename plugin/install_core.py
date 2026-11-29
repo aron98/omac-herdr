@@ -56,7 +56,10 @@ def main(argv=None) -> int:
         print("omac-herdr: omac is not installed on this machine; install it, then run this again.", file=sys.stderr)
         return 1
     print("omac-herdr: registering the herdr-bridge skill with omac …")
-    code = subprocess.call(["omac", "register", core.SKILL_NAME, "--global", "--force"])
+    code = 0
+    for argv_ in install.register_argvs():
+        print("omac-herdr: " + " ".join(argv_))
+        code = code or subprocess.call(argv_)
     if code == 0:
         where = "the command palette (⌘⇧P / Ctrl+Shift+P): search \"omac\"" if app or has_app else \
             "the Herdr app on your computer: its omac palette entries now work in spaces on this machine"

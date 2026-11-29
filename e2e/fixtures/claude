@@ -5,15 +5,27 @@
 - if ./.fake-url exists, makes one request to it (env vars are stripped by the sandbox)
 - ./.fake-delay N: wait N seconds before that; ./.fake-clear: then start a new session
   and run SessionStart hooks again (like Claude's /clear)
+- a positional argument is the initial prompt (a helper agent's task); a task starting with
+  "INBOX:" is posted to the parent's mailbox through the herdr-bridge skill
+- ./.fake-script: run with sh (inside the sandbox, like an agent running commands)
+- afterwards, prints each line typed into it ("fake-claude: prompt: ...")
 """
 import json, os, subprocess, sys, time, uuid
 
-args, settings, resume = sys.argv[1:], None, None
+args, settings, resume, task = sys.argv[1:], None, None, None
+skip = False
 for i, a in enumerate(args):
+    if skip:
+        skip = False
+        continue
     if a == "--settings" and i + 1 < len(args):
-        settings = args[i + 1]
-    if a == "--resume" and i + 1 < len(args):
-        resume = args[i + 1]
+        settings, skip = args[i + 1], True
+    elif a == "--resume" and i + 1 < len(args):
+        resume, skip = args[i + 1], True
+    elif a in ("--append-system-prompt", "--system-prompt", "--model", "--permission-mode") and i + 1 < len(args):
+        skip = True                                  # omac adds its sandbox notes this way
+    elif not a.startswith("-") and task is None:
+        task = a
 sid = resume or str(uuid.uuid4())
 print(f"fake-claude: {'resumed' if resume else 'started'} session {sid}", flush=True)
 def run_hooks(sid, source):
@@ -50,5 +62,19 @@ if os.path.exists(".fake-url"):
         procs.append(subprocess.Popen(["curl", "-s", "-o", "/dev/null", "-w", fmt, url]))
     for proc in procs:
         proc.wait()
+if task is not None:
+    print(f"fake-claude: task: {task}", flush=True)
+    if task.startswith("INBOX:"):
+        base = os.environ.get("OMAC_HERDR_BRIDGE_BASE") or os.environ.get("OMAC_G_HERDR_BRIDGE_BASE", "")
+        r = subprocess.run(["curl", "-s", "-w", " HTTP %{http_code}", "-H", "Content-Type: application/json",
+                            "-H", f"X-Omac-Facade-Token: {os.environ.get('OMAC_FACADE_TOKEN', '')}",
+                            f"{base}/inbox", "-d", json.dumps({"text": task[6:].strip()})],
+                           capture_output=True, text=True)
+        print(f"fake-claude: inbox post: {r.stdout}", flush=True)
+if os.path.exists(".fake-script"):
+    print("fake-claude: running .fake-script", flush=True)
+    subprocess.run(["sh", ".fake-script"])
 print("fake-claude: idle", flush=True)
+for line in sys.stdin:
+    print(f"fake-claude: prompt: {line.strip()}", flush=True)
 time.sleep(3600)

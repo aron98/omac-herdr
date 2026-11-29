@@ -68,7 +68,7 @@ def install_skill() -> int:
         params["workspace_id"] = os.environ["HERDR_WORKSPACE_ID"]
     pane_id = _new_pane_id(herdr.call("tab.create", params))
     script = "; ".join([*(f"echo {shlex.quote('omac-herdr: ' + n)}" for n in notes),
-                        f"omac register {core.SKILL_NAME} --global --force",
+                        *(shlex.join(a) for a in install.register_argvs()),
                         "echo; echo 'omac-herdr: done. You can close this tab.'"])
     herdr.call("pane.send_input", {"pane_id": pane_id, "text": script, "keys": ["Enter"]})
     return 0

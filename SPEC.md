@@ -37,7 +37,7 @@ invariant are shared. Only the parts that talk to the UI differ.
 | G2 | Every decision omac needs from the user appears **inside herdr**: the pane is flagged, the user is notified, and a popup asks. This also works when attached over SSH. |
 | G3 | Restore/resume always relaunches the **same harness** through **omac**, never the bare harness. |
 | G4 | Sandboxed agents can report their own state and session to herdr through a narrow channel. |
-| G5 (later) | Sandboxed agents can spawn sandboxed worktree agents in the same repo and exchange messages with them. |
+| G5 | Sandboxed agents can spawn sandboxed worktree agents in the same repo and exchange messages with them. |
 | G6 | G1–G5 work in **both** front ends: the herdr TUI plugin and the Herdr app/Core mod (§12). |
 | G0 | **The sandbox stays as strong as plain `omac start`.** G0 beats every other goal. |
 
@@ -91,7 +91,7 @@ Every change must keep these. Each one has a test (§9).
 | **launcher** (`plugin/launch.py`) | host, in the agent's pane | plugin root | Builds the env and `exec`s `omac start|continue <harness>`. It is the single code path for launch **and** resume. |
 | **relay** (`relay/zenity`, `relay/osascript`) | host, child of omac's supervisor | plugin root (`relay/`) | Stands in for omac's dialog programs and forwards each decision to a herdr popup. |
 | **popup** (`plugin/ask.py`) | host, herdr popup | plugin root | Shows one decision and writes back the chosen label. |
-| **herdr-bridge skill** (`skill/herdr-bridge/`) | sidecar on host; `SKILL.md` + hook files read by the sandbox | `~/.config/agents/skills/herdr-bridge/` (sandbox: read-only), registered globally | Narrow agent → herdr channel (state, session, later orchestration). |
+| **herdr-bridge skill** (`skill/herdr-bridge/`) | sidecar on host; `SKILL.md` + hook files read by the sandbox | each harness's own skill dir (`~/.claude/skills/herdr-bridge/`, `~/.config/opencode/skills/herdr-bridge/`), registered globally per harness. omac runs the sidecar from the snapshot taken at registration (`~/.config/omac/skills-v2`, sandbox: read-only), so an agent editing its skill dir changes nothing on the host (omac reports drift) | Narrow agent → herdr channel (session, orchestration). The harness must see `SKILL.md`: Claude Code doesn't read omac's shared `~/.config/agents/skills`. |
 | **hooks** (`skill/herdr-bridge/hooks/`) | inside the sandbox | the skill dir (read-only) | A Claude settings file passed with `--settings`, and an OpenCode plugin. They call the sidecar through the facade. |
 
 Language: **Python 3.9+, stdlib only**, for every component. That means no build step and no
@@ -215,23 +215,72 @@ Hooks:
   and registration and drift, OpenCode hook, restore settings, herdr's own integrations, and the Linux
   no-display note.
 
-### 4.6 Orchestration (G5, phase 3; design only)
+### 4.6 Orchestration (G5, phase 3)
 
-Extra sidecar routes, with the parent ↔ child mapping persisted in the plugin state dir
-(the sidecar dies with its session):
+A sandboxed agent (the **parent**) can start sandboxed helper agents (**children**), each in its own git
+worktree on its own branch of the same repo, give them work, read and wait for them, and receive messages
+from them. Code moves only through git: worktrees share objects and refs.
 
-| Route | Approval | Effect |
+**Who is who.** The launcher gives every agent an id (`[a-z0-9]{10}`) and a record in the state dir
+(`agents/<id>.json`: parent, depth, profile, harness, branch, worktree, front-end handle). The id reaches the
+agent's sidecar as `OMAC_HERDR_AGENT_ID` (env passthrough, set on the host, not visible to or changeable
+by the sandbox). A request's identity is therefore always the sidecar's own agent; the request body never
+names the caller. Resume keeps the id (`launch.py resume … --agent-id`), so a resumed child is still a child
+and keeps its depth.
+
+**Profiles** (config `profiles`, chosen per start with `--profile`, inherited by children) set `max_children`
+(live children per parent, default 3), `max_depth` (default 1: children can't spawn) and `harnesses`. Depth
+and profile come from the record, never from the request.
+
+**Routes** (herdr-bridge sidecar). The sidecar only forwards validated fields to `plugin/orchestrate.py`
+(trusted, outside the sandbox, S3), which does all the work. omac's facade answers within 30 s, so nothing
+blocks longer than 25 s.
+
+| Route | omac approval | Effect |
 |---|---|---|
-| `POST /agents {branch, harness, task}` | **required** (omac dialog → relay popup) | The host validates the branch regex and limits (max children, `OMAC_HERDR_DEPTH`), then `worktree.create` in the same repo, opens a pane, runs `launch.py start` with `OMAC_HERDR_PARENT`, waits for detection, and sends `agent.prompt` with the task. |
-| `GET /agents` | none | Own children and their state. |
-| `POST /agents/{id}/prompt` | none | `agent.prompt` to a child **only when it is idle** (herdr refuses when blocked). |
-| `GET /agents/{id}/read` | none | `agent.read` (bounded). |
-| `POST /agents/{id}/wait` | none | `agent.wait` (bounded timeout). |
-| `POST /inbox` / `GET /inbox` | none | A child → parent mailbox. Messages are untrusted data. |
+| `POST /agents {branch, harness?, task}` | none (we ask, see below) | Validate, record a pending child, return `202 {id}` at once. In the background: **our** confirmation dialog, then the worktree, then the child's pane/terminal. |
+| `GET /agents` | none | Own children: id, branch, worktree, state (`awaiting-approval`, `denied`, `starting`, `idle`, `working`, `blocked`, `done`, `exited`, `failed`). |
+| `POST /agents/{id}/prompt {text}` | none | Own child only, and only when it is idle (herdr `agent.prompt` / `hc send --if idle` refuse a blocked agent). |
+| `GET /agents/{id}/read?lines=N` | none | Own child's recent screen text (N ≤ 200). Untrusted data. |
+| `POST /agents/{id}/wait {timeout ≤ 25}` | none | Until the child is idle/done/blocked/exited or the timeout. |
+| `POST /agents/{id}/stop {remove_worktree?, discard_changes?}` | none | Close the child's pane/terminal. With `remove_worktree`: check the worktree **inside the sandbox** (`git status` runs the repo's clean filters), then `git worktree remove --force` on the host (hooks/fsmonitor off; `--force` skips git's own host-side status). Uncommitted changes: `409` with the list; with `discard_changes`, `202` and our dialog (**Discard** / **Keep**, default Keep). The branch always stays. |
+| `POST /inbox {text}` | none | Child → its parent's mailbox (≤ 4 KiB per message, ≤ 50 queued). |
+| `GET /inbox` | none | Parent reads and empties its mailbox. Messages are untrusted data. |
 
-Code exchange goes through git only: worktrees share objects and refs, and omac keeps worktree
-`hooks`/`config` read-only. **Blocked on omac#542** for the parent's main checkout. Until it is fixed, run
-parents in a worktree too, or accept the risk explicitly.
+**Confirmation.** omac's approval dialog shows only method and path (not the branch or task) and offers
+"always", so the route is `approval: none` and the orchestrator asks itself, through the same decision UI as
+omac's prompts (S5): title `omac-herdr: start a helper agent`, the parent, harness, branch, worktree path and
+the task text, choices **Allow** / **Deny** (default Deny), 120 s, then deny. Nothing is remembered.
+
+**Worktree creation without running repo code.** herdr's `worktree.create` (and a plain `git worktree add`)
+run the repo's hooks and config on the host. Under omac#542 a parent in a normal checkout can write
+`.git/hooks` and `.git/config`, so that would let a sandboxed agent run code unsandboxed by asking for a child.
+The orchestrator therefore runs only
+
+```
+git -c core.hooksPath=<empty dir> -c core.fsmonitor=false … worktree add --no-checkout -b <branch> <path> <parent HEAD>
+```
+
+(command-line config beats repo config; `--no-checkout` runs no checkout, so no smudge filters), and the files
+are checked out by the child's launcher **inside the sandbox** (`omac sandbox run -- git reset -q --hard`), where
+filters run sandboxed. The worktree lives at `~/.herdr/worktrees/<repo>/<branch slug>` (herdr's layout), outside
+the parent's workdir; omac keeps a linked worktree's `hooks`/`config` read-only for the child. #542 still
+affects the parent's checkout (the user's own git commands there); the confirmation says so when the parent
+runs in a normal checkout.
+
+**The child** starts through the launcher like any agent (S2): `launch.py start <harness> --child <id>`, which
+checks that the record is approved and not yet launched, checks the files out, and passes the task as the
+harness's initial prompt (`claude … <task>`, `opencode --prompt <task>`), so nothing is typed into a terminal.
+TUI: `worktree.open` (no git hooks) and the command typed into the new workspace's shell, focus unchanged.
+Core: `hc run --bg --parent <parent> --no-notify --outlive-parent --cwd <worktree>` in the parent's space.
+
+**Never typed into the parent.** Children report through the mailbox only. Core children start with
+`--no-notify`, so Herdr Core types no notes into the parent either (a note typed while the parent shows its own
+permission prompt could answer it).
+
+**Lifecycle.** Children outlive their parent. A child whose agent exits takes its pane with it (TUI: the launcher
+is `exec`ed in the shell; Core: `hc run --rm`). The parent (or the user) stops children and removes their
+worktrees with `/stop`; nothing is removed automatically, branches never.
 
 ## 5. Plugin manifest (sketch)
 
@@ -247,7 +296,7 @@ id = "start-agent"
 [[actions]]
 id = "doctor"
 [[actions]]
-id = "install-skill"   # copies skill → ~/.config/agents/skills/herdr-bridge, runs `omac register` in a popup (user answers)
+id = "install-skill"   # copies skill → each harness's skill dir, runs `omac register` in a popup (user answers)
 [[panes]]
 id = "ask"             # relay popup
 placement = "popup"
@@ -283,6 +332,25 @@ on = "worktree.created"   # offer to start an agent
 - `relay`: `auto` | `relay` | `observe` | `native` (auto: linux=relay, macos=observe).
 - `placement`: where new agents open, `tab` | `split`.
 - `omac_args`: allowlisted extra flags for `omac start|continue`: `--ephemeral-cache`, `--cache-scope=<global|config|workdir>`. Unknown keys and any other flag are rejected.
+- `core_icons`: Herdr Core only: show the sandboxed agents' own icons (pty proxy, §12.4a).
+- `profiles`, `default_profile`: per-agent settings and orchestration limits (§4.6). Each profile may set
+  `max_children` (0–10, default 3), `max_depth` (0–3, default 1), `harnesses` (default both) and `auto_approve`
+  (default **true**: the harness's own permission prompts are skipped, Claude Code `--permission-mode
+  bypassPermissions`, OpenCode `--auto`; omac's sandbox is the boundary, and omac's own prompts for network,
+  protected files and skill routes still ask); missing keys take the defaults. Start and resume apply the same profile. A `default` profile
+  always exists and can be overridden. Choose one per start with `omac-herdr start <harness> --profile <name>`;
+  helper agents inherit it.
+
+```json
+{
+  "default_profile": "default",
+  "profiles": {
+    "default": {"max_children": 2},
+    "solo": {"max_children": 0, "auto_approve": false},
+    "swarm": {"max_children": 6, "max_depth": 2, "harnesses": ["claude-code"]}
+  }
+}
+```
 
 ## 8. Repository layout
 
@@ -316,7 +384,7 @@ plugin/omac_herdr/frontends/  (planned, §12) TUI and Core adapters for relay/si
 | Q3 | ~~How to load the OpenCode hook~~ | Resolved: installed into `~/.config/opencode/plugins/` by `install-skill` (no supported alternative; see §4.3). |
 | Q4 | Reporting `working`/`idle` takes lifecycle authority from screen detection. Report only the session, or state too? | Decided: session only. No `/state` route. |
 | Q5 | ~~Is `HERDR_PANE_ID` stable across moves?~~ | Resolved: no. Resolve by `terminal_id` (§4.2). |
-| Q6 | Where do the "who spawned whom" table and the child limits live, and how are they shown to the user? | Phase 3 design. In Herdr Core, the core's own `parent` links may serve. |
+| Q6 | ~~Where do the "who spawned whom" table and the child limits live?~~ | Resolved: agent records in the state dir, limits in config profiles (§4.6). |
 | Q7 | Do OSC 7501 reports pass through the omac sandbox? | Claude: yes (§12.7). OpenCode: check in phase 2b. |
 | Q8 | How does the relay flag "blocked" in the app? | Resolved: override the root record, re-assert, restore (§12.4). |
 | Q9 | How does a decision reach the app? | Resolved. Local: the mod (`pane.split`). Remote: a labelled Herdr Core terminal in the agent's tab (§12.4 step 4). |
@@ -342,10 +410,9 @@ plugin/omac_herdr/frontends/  (planned, §12) TUI and Core adapters for relay/si
     they work in spaces on any machine), installer split into `--app` / `--agent`, doctor, e2e with a headless
     Herdr Core. Windows: app part only; agents run in WSL (CI runs the unit tests in WSL 2). Untested with the
     real Windows app.
-3. **Orchestration** (G5), both front ends, after omac#542 or with parents in worktrees:
-    - TUI: herdr worktree + pane + launcher, mailbox, children table in the plugin state dir;
-    - Core: `hc run --parent <agent>` through `launch.py start` (sandboxed children), `hc send`/`hc wait`/`hc read` limited to the caller's own children. The core's `parent` links replace our children table, and blocked notes already reach the parent;
-    - worktrees: both use `~/.herdr/worktrees/<repo>/<branch>`, which omac treats as linked worktrees (hooks read-only).
+3. **Orchestration** (G5), both front ends (§4.6): agent records and profiles, the spawn confirmation, worktrees
+    created without running repo code, children started by the launcher with their task as the initial prompt,
+    own-children-only prompt/read/wait, a child → parent mailbox. Not blocked on omac#542 (§4.6).
 4. **Polish**: herdr plugin marketplace + Herdr mod gallery packaging, docs, config UI, remote-machine decisions for Core (Q9 remote, Q12).
 
 ## 12. Herdr app + Herdr Core front end (design)
@@ -481,8 +548,11 @@ Herdr app details:
 ### 12.6 Orchestration (G5)
 
 Herdr Core already has parent/child terminals, `hc send` and `hc wait`. Inside omac the agent cannot reach `hc`
-(S1, verified). The herdr-bridge routes of §4.6 map onto `hc run --parent <agent>` (always through
-`launch.py start`), `hc send`, `hc wait` and `hc read`, restricted to the caller's own children.
+(S1, verified). The orchestrator (§4.6) maps the routes onto `hc run --bg --parent <agent> --no-notify
+--outlive-parent` (always running `launch.py start --child`), `hc send --if idle`, `hc get` and `hc read`, for
+the caller's own children only (from our records; the core's `parent` link is shown in the app but not
+trusted for access). Verified with the Herdr app (macOS): a child terminal labelled only with the parent's
+`herdr.space` appears as a subpane of the parent.
 
 ### 12.7 Spike results (2026-11-27, live Herdr Core 0.1.22 + app, macOS)
 

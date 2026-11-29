@@ -15,8 +15,10 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import threading
+from urllib.parse import parse_qsl, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import List, Optional
 
@@ -26,6 +28,7 @@ HARNESSES = {
     "opencode": ("opencode", r"ses_[A-Za-z0-9]{1,64}"),
 }
 MAX_BODY = 8192
+AGENT_ID_RE = r"[a-z0-9]{10}"
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -54,11 +57,18 @@ def launcher(env) -> Optional[str]:
     return None
 
 
+def agent_id(env) -> Optional[str]:
+    value = env.get("OMAC_HERDR_AGENT_ID", "")
+    return value if re.fullmatch(AGENT_ID_RE, value) else None
+
+
 def resume_argv(env, harness: str, session_id: str) -> Optional[List[str]]:
     path, workdir = launcher(env), env.get("OMAC_WORKDIR", "")
     if not path or not os.path.isabs(workdir) or not valid_session_id(harness, session_id):
         return None
     argv = ["python3", path, "resume", "--harness", harness, "--session", session_id, "--workdir", workdir]
+    if agent_id(env):
+        argv += ["--agent-id", agent_id(env)]       # a resumed helper agent stays a helper agent
     return argv if resume_argv_ok(argv) else None
 
 
@@ -87,8 +97,10 @@ def core_record(env, body: dict) -> "tuple[int, dict, Optional[dict]]":
     workdir = env.get("OMAC_WORKDIR", "")
     if not os.path.isabs(workdir):
         return 204, {}, None
-    return 202, {"stored": True}, {"harness": harness, "session_id": session_id, "workdir": workdir,
-                                    "terminal": terminal}
+    record = {"harness": harness, "session_id": session_id, "workdir": workdir, "terminal": terminal}
+    if agent_id(env):
+        record["agent_id"] = agent_id(env)
+    return 202, {"stored": True}, record
 
 
 def store_core_record(env, record: dict) -> bool:
@@ -212,6 +224,30 @@ def report_with_retry(call, params: dict, attempts: int = 30, delay: float = 1.0
     return False
 
 
+# ---------------------------------------------------------------- orchestration
+ORCHESTRATION = re.compile(r"/(agents|inbox)(/[a-z0-9]{10}/(prompt|read|wait|stop))?")
+
+
+def orchestrate(env, method: str, path: str, query: dict, body: dict) -> "tuple[int, dict]":
+    """Hand a validated route to the plugin's orchestrator (outside the sandbox, SPEC §4.6). Only
+    the route, simple query values and the JSON body are passed; who is asking comes from our own
+    host environment (OMAC_HERDR_AGENT_ID), never from the request."""
+    root = launcher(env)
+    if not root or not agent_id(env):
+        return 409, {"error": "this agent was not started by omac-herdr; orchestration is not available"}
+    script = os.path.join(os.path.dirname(root), "orchestrate.py")
+    request = json.dumps({"method": method, "path": path, "query": query, "body": body})
+    try:
+        out = subprocess.run([sys.executable, script, "request"], input=request, capture_output=True,
+                             text=True, timeout=28, env=dict(env))
+        result = json.loads(out.stdout or "{}")
+        status, response = int(result["status"]), result["body"]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+        log(f"orchestrator failed: {exc}")
+        return 502, {"error": "orchestrator failed"}
+    return status, response if isinstance(response, dict) else {}
+
+
 # ---------------------------------------------------------------- http
 class Handler(BaseHTTPRequestHandler):
     server_version = "herdr-bridge"
@@ -231,25 +267,48 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        if self.path != "/status":
-            return self.reply(404, {"error": "not found"})
-        self.reply(200, {"ok": True, "herdr": bool(os.environ.get("HERDR_SOCKET_PATH"))})
+        url = urlsplit(self.path)
+        if url.path == "/status":
+            return self.reply(200, {"ok": True, "herdr": bool(os.environ.get("HERDR_SOCKET_PATH")),
+                                    "agent": agent_id(os.environ)})
+        if ORCHESTRATION.fullmatch(url.path):
+            query = {k: v for k, v in parse_qsl(url.query)[:8] if k == "lines" and v.isdigit()}
+            return self.reply(*orchestrate(os.environ, "GET", url.path, query, {}))
+        return self.reply(404, {"error": "not found"})
 
-    def do_POST(self):
-        if self.path != "/session":
-            return self.reply(404, {"error": "not found"})
+    def read_body(self, required: bool) -> Optional[dict]:
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
-            return self.reply(400, {"error": "bad length"})
+            self.reply(400, {"error": "bad length"})
+            return None
+        if length == 0 and not required:
+            return {}
         if not 0 < length <= MAX_BODY:
-            return self.reply(400, {"error": "body required (max 8 KiB)"})
+            self.reply(400, {"error": "body required (max 8 KiB)"})
+            return None
         try:
             body = json.loads(self.rfile.read(length))
         except ValueError:
-            return self.reply(400, {"error": "invalid JSON"})
+            self.reply(400, {"error": "invalid JSON"})
+            return None
         if not isinstance(body, dict):
-            return self.reply(400, {"error": "expected a JSON object"})
+            self.reply(400, {"error": "expected a JSON object"})
+            return None
+        return body
+
+    def do_POST(self):
+        url = urlsplit(self.path)
+        if ORCHESTRATION.fullmatch(url.path):
+            body = self.read_body(required=False)
+            if body is not None:
+                self.reply(*orchestrate(os.environ, "POST", url.path, {}, body))
+            return
+        if url.path != "/session":
+            return self.reply(404, {"error": "not found"})
+        body = self.read_body(required=True)
+        if body is None:
+            return
         if os.environ.get("OMAC_HERDR_FRONTEND") == "core":
             status, response, record = core_record(os.environ, body)
             if record is not None and not store_core_record(os.environ, record):

@@ -153,8 +153,15 @@ def install_core_mods(app_home: Optional[Path] = None) -> List[str]:
             (target / filename).write_text(text, encoding="utf-8")
         notes.append(f"mod installed: {target}")
         if shutil.which("herdr-app"):
-            out = subprocess.run(["herdr-app", "check", str(target)], capture_output=True, text=True, timeout=60)
-            notes.append((out.stdout + out.stderr).strip() or f"herdr-app check {name}: exit {out.returncode}")
+            out = subprocess.run(["herdr-app", "check", str(target)], capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace", timeout=60)
+            text = (out.stdout + out.stderr).strip()
+            if out.returncode != 0 and "headless" in text:
+                # e.g. installing over SSH on Windows: no desktop session to load the mod in
+                notes.append(f"herdr-app check skipped (no desktop session here): run "
+                             f"`herdr-app check {target}` in a desktop terminal to verify")
+                continue
+            notes.append(text or f"herdr-app check {name}: exit {out.returncode}")
             if out.returncode != 0:
-                raise RuntimeError(f"herdr-app check failed for {name}: {out.stdout}{out.stderr}")
+                raise RuntimeError(f"herdr-app check failed for {name}: {text}")
     return notes

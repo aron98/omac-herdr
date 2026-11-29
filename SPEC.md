@@ -333,8 +333,11 @@ on = "worktree.created"   # offer to start an agent
 - `placement`: where new agents open, `tab` | `split`.
 - `omac_args`: allowlisted extra flags for `omac start|continue`: `--ephemeral-cache`, `--cache-scope=<global|config|workdir>`. Unknown keys and any other flag are rejected.
 - `core_icons`: Herdr Core only: show the sandboxed agents' own icons (pty proxy, §12.4a).
-- `profiles`, `default_profile`: orchestration limits (§4.6). Each profile may set `max_children` (0–10, default 3),
-  `max_depth` (0–3, default 1) and `harnesses` (default both); missing keys take the defaults. A `default` profile
+- `profiles`, `default_profile`: per-agent settings and orchestration limits (§4.6). Each profile may set
+  `max_children` (0–10, default 3), `max_depth` (0–3, default 1), `harnesses` (default both) and `auto_approve`
+  (default **true**: the harness's own permission prompts are skipped, Claude Code `--permission-mode
+  bypassPermissions`, OpenCode `--auto`; omac's sandbox is the boundary, and omac's own prompts for network,
+  protected files and skill routes still ask); missing keys take the defaults. Start and resume apply the same profile. A `default` profile
   always exists and can be overridden. Choose one per start with `omac-herdr start <harness> --profile <name>`;
   helper agents inherit it.
 
@@ -343,7 +346,7 @@ on = "worktree.created"   # offer to start an agent
   "default_profile": "default",
   "profiles": {
     "default": {"max_children": 2},
-    "solo": {"max_children": 0},
+    "solo": {"max_children": 0, "auto_approve": false},
     "swarm": {"max_children": 6, "max_depth": 2, "harnesses": ["claude-code"]}
   }
 }

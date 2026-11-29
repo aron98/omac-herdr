@@ -22,7 +22,7 @@ for i, a in enumerate(args):
         settings, skip = args[i + 1], True
     elif a == "--resume" and i + 1 < len(args):
         resume, skip = args[i + 1], True
-    elif a in ("--append-system-prompt", "--system-prompt", "--model") and i + 1 < len(args):
+    elif a in ("--append-system-prompt", "--system-prompt", "--model", "--permission-mode") and i + 1 < len(args):
         skip = True                                  # omac adds its sandbox notes this way
     elif not a.startswith("-") and task is None:
         task = a

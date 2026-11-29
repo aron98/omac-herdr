@@ -142,8 +142,11 @@ Optional, in `config.json` inside the plugin's config dir (`herdr plugin config-
 - `placement`: `tab` or `split`.
 - `omac_args`: only `--ephemeral-cache` and `--cache-scope=…` are accepted. Flags that weaken the
   sandbox are rejected.
-- `profiles`, `default_profile`: limits for helper agents. A profile sets `max_children` (helpers at a
-  time, default 3), `max_depth` (default 1: helpers can't start their own) and `harnesses`. Start an
+- `profiles`, `default_profile`: per-agent settings. A profile sets `auto_approve` (default `true`: the
+  harness skips its own permission prompts, Claude Code `--permission-mode bypassPermissions`, OpenCode
+  `--auto`; omac's sandbox still confines the agent and omac's own prompts still ask), and limits for helper
+  agents: `max_children` (helpers at a time, default 3), `max_depth` (default 1: helpers can't start their
+  own) and `harnesses`. Claude Code asks once to accept bypass mode. Start an
   agent under a profile with `launch.py start claude-code --profile swarm` (or
   `omac-herdr start claude-code --profile swarm` in Herdr Core); its helpers inherit it.
 
@@ -151,7 +154,7 @@ Optional, in `config.json` inside the plugin's config dir (`herdr plugin config-
 {
   "profiles": {
     "default": {"max_children": 2},
-    "solo": {"max_children": 0},
+    "solo": {"max_children": 0, "auto_approve": false},
     "swarm": {"max_children": 6, "max_depth": 2}
   }
 }

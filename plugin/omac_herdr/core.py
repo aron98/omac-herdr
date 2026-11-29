@@ -38,7 +38,11 @@ PLACEMENTS = ("tab", "split")
 DEFAULT_CONFIG = {"default_harness": "claude-code", "relay": "auto", "placement": "tab", "omac_args": [],
                   "core_icons": True, "default_profile": "default", "profiles": {}}
 # Orchestration profiles (SPEC §4.6): limits for agents started under them and their children.
-DEFAULT_PROFILE = {"max_children": 3, "max_depth": 1, "harnesses": ["claude-code", "opencode"]}
+DEFAULT_PROFILE = {"max_children": 3, "max_depth": 1, "harnesses": ["claude-code", "opencode"],
+                   "auto_approve": True}
+# auto_approve: the harness's own permission prompts are skipped (omac's sandbox is the boundary;
+# omac's prompts for network, protected files and skill routes are unaffected).
+AUTO_APPROVE_ARGS = {"claude-code": ["--permission-mode", "bypassPermissions"], "opencode": ["--auto"]}
 PROFILE_KEYS = {"max_children": (0, 10), "max_depth": (0, 3)}
 NAME_RE = r"[a-z0-9][a-z0-9_-]{0,31}"
 AGENT_ID_RE = r"[a-z0-9]{10}"
@@ -239,6 +243,8 @@ def validate_profiles(profiles: object) -> Dict[str, Dict[str, object]]:
             value = merged[key]
             if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
                 raise ConfigError(f"profiles.{name}.{key} must be a whole number from {low} to {high}")
+        if not isinstance(merged["auto_approve"], bool):
+            raise ConfigError(f"profiles.{name}.auto_approve must be true or false")
         harnesses = merged["harnesses"]
         if not isinstance(harnesses, list) or not all(isinstance(h, str) for h in harnesses):
             raise ConfigError(f"profiles.{name}.harnesses must be a list of harness names")
@@ -360,7 +366,8 @@ def claude_settings() -> str:
     return json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}, separators=(",", ":"))
 
 
-def harness_args(harness: str, skill: Optional[Path] = None, task: Optional[str] = None) -> List[str]:
+def harness_args(harness: str, skill: Optional[Path] = None, task: Optional[str] = None,
+                 auto_approve: bool = False) -> List[str]:
     """Extra harness args. Claude gets the session hook inline via --settings, so
     nothing is written to the agent-writable ~/.claude and the hook definition
     always comes from the host. OpenCode loads its hook as a plugin (SPEC §4.3).
@@ -370,7 +377,9 @@ def harness_args(harness: str, skill: Optional[Path] = None, task: Optional[str]
     args: List[str] = []
     if harness == "claude-code" and skill_installed(skill):
         args += ["--settings", claude_settings()]
-    if task is not None:
+    if auto_approve:
+        args += AUTO_APPROVE_ARGS[harness]
+    if task is not None:                 # last: Claude Code takes the prompt as its final argument
         args += ["--prompt", task] if harness == "opencode" else [task]
     return args
 

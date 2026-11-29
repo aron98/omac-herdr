@@ -85,6 +85,17 @@ class RuleTests(unittest.TestCase):
                     "x" * (core.TASK_MAX + 1), None, 5):
             self.assertIsNone(core.clean_task(bad), repr(bad)[:40])
 
+    def test_auto_approve(self):
+        self.assertTrue(core.profile(cfg())[1]["auto_approve"])                     # default on
+        self.assertFalse(core.profile(cfg(careful={"auto_approve": False}), "careful")[1]["auto_approve"])
+        with self.assertRaises(core.ConfigError):
+            cfg(x={"auto_approve": "yes"})
+        self.assertEqual(core.harness_args("opencode", Path("/nonexistent"), task="do it", auto_approve=True),
+                         ["--auto", "--prompt", "do it"])
+        args = core.harness_args("claude-code", Path("/nonexistent"), task="do it", auto_approve=True)
+        self.assertEqual(args, ["--permission-mode", "bypassPermissions", "do it"])   # task stays last
+        self.assertEqual(core.harness_args("claude-code", Path("/nonexistent")), [])
+
     def test_task_is_one_argv_element(self):
         with tempfile.TemporaryDirectory() as skill:
             Path(skill, "omac.yaml").write_text("x")

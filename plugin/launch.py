@@ -151,12 +151,17 @@ def main(argv=None) -> int:
         if child is None:
             return fail(f"refusing to start: {problem}")
         task = child.get("task")
+    # The profile: a helper's and a resumed agent's come from their record (host state), a new
+    # agent's from --profile or default_profile. An unknown name fails (no looser fallback).
+    resumed = (registry.load(state, args.agent_id) if args.command == "resume"
+               and core.valid_agent_id(getattr(args, "agent_id", None) or "") else None)
+    wanted = (child or resumed or {}).get("profile") or getattr(args, "profile", None)
     try:
-        profile_name = core.profile(config, getattr(args, "profile", None))[0]
+        profile_name, limits = core.profile(config, wanted)
     except core.ConfigError as exc:
         return fail(str(exc))
 
-    extra = core.harness_args(harness, task=task)
+    extra = core.harness_args(harness, task=task, auto_approve=bool(limits["auto_approve"]))
     try:
         if args.command == "start":
             argv_ = core.omac_argv("start", harness, config["omac_args"], harness_args=extra)
@@ -173,7 +178,7 @@ def main(argv=None) -> int:
         env["OMAC_HERDR_STATE_DIR"] = str(core.core_state_dir())
     if args.dry_run:
         print(json.dumps({"argv": argv_, "cwd": str(workdir), "relay": mode, "frontend": frontend,
-                          "profile": profile_name, "child": bool(child),
+                          "profile": profile_name, "auto_approve": limits["auto_approve"], "child": bool(child),
                           "env": {k: env[k] for k in ("HERDR_AGENT", "OMAC_HERDR_HARNESS", "PATH") if k in env}},
                          indent=2))
         return 0
@@ -190,8 +195,8 @@ def main(argv=None) -> int:
             registry.update(state, child["id"], status="failed", error="checkout failed")
             return fail("checking out the worktree failed; not starting the helper agent")
         record = registry.update(state, child["id"], status="running", started=True)
-    elif args.command == "resume" and core.valid_agent_id(args.agent_id or "") and registry.load(state, args.agent_id):
-        record = registry.update(state, args.agent_id, status="running")
+    elif resumed is not None:
+        record = registry.update(state, resumed["id"], status="running")
     else:
         record = registry.create_root(state, harness, str(workdir), profile_name, frontend)
     if record is not None:

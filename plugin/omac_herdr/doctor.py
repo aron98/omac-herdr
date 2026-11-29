@@ -123,7 +123,10 @@ def check_config() -> Check:
     except ValueError as exc:
         return Check(FAIL, "config", str(exc), f"fix {core.config_dir() / 'config.json'}")
     mode = core.effective_relay_mode(str(cfg["relay"]), sys.platform, frontends.detect(os.environ))
-    return Check(OK, "config", f"harness={cfg['default_harness']} relay={mode} placement={cfg['placement']}")
+    name, prof = core.profile(cfg)
+    return Check(OK, "config", f"harness={cfg['default_harness']} relay={mode} placement={cfg['placement']} "
+                 f"profile={name} (auto_approve={'on' if prof['auto_approve'] else 'off'}, "
+                 f"helpers={prof['max_children']}, depth={prof['max_depth']})")
 
 
 def check_placement() -> Check:

@@ -13,6 +13,7 @@ done
 echo "LIST $(curl -s -H "$H" "$B/agents")"
 S1=$(curl -s -H "$H" "$B/agents")
 ID=$(echo "$S1" | sed -n 's/.*"id": "\([a-z0-9]*\)".*/\1/p' | head -1)
+sleep 20   # let the e2e scenario look at the running helper first
 echo "STOP1 $(post "/agents/$ID/stop" '{"remove_worktree": true}')"
 echo "SPAWN2 $(post /agents '{"branch":"helper-two","task":"INBOX: must never start"}')"
 i=0

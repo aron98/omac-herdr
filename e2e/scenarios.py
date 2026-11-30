@@ -330,7 +330,8 @@ def sidecar_reported(session_id: str) -> bool:
     """True once a herdr-bridge sidecar has reported exactly `session_id` to herdr. (Matching any
     "reported session" line once let another agent's report satisfy this check.)"""
     return f"reported session {session_id} " in remote(       # Linux: ~/.local/state; macOS: $TMPDIR
-        'cat ~/.local/state/omac/run/*/logs/*.log "${TMPDIR:-/tmp}"/omac/omac-*/logs/*.log 2>/dev/null')
+        'cat ~/.local/state/omac/run/*/logs/*.log "${TMPDIR:-/tmp}"/omac/omac-*/logs/*.log '
+        '"${XDG_RUNTIME_DIR:-/nonexistent}"/omac/*/logs/*.log 2>/dev/null')    # ...; WSL/systemd: runtime dir
 
 
 def pane_by_cwd(cwd: str) -> str | None:
@@ -523,7 +524,9 @@ def s_skill_approval(client: Client):
           pane_text(pane)[-400:])
     text = pane_text(pane)
     check("omac no longer says approvals are unavailable", "no dialog backend available" not in text, text[-400:])
-    check("placeholder display never reaches the sandbox", "WAYLAND_DISPLAY=- DISPLAY=-" in text,
+    # Only our placeholder matters: a real DISPLAY (WSLg sets :0) is on omac's own env allowlist.
+    check("placeholder display never reaches the sandbox",
+          "WAYLAND_DISPLAY=-" in text and "omac-herdr-relay" not in text,
           next((l for l in text.splitlines() if "display env" in l), text[-200:]))
     remote("omac deregister approve-me >/dev/null 2>&1; rm -rf ~/.config/agents/skills/approve-me")
 
@@ -651,6 +654,7 @@ def s_orchestrate(client: Client):
     check("parent received the helper's message",
           wait_for(lambda: "INBOX" in pane_text(pane) and "hello from the helper" in pane_text(pane), 40),
           pane_text(pane)[-600:])
+    wait_for(lambda: "LIST " in remote(f"herdr pane read {pane} --source recent-unwrapped --lines 200"), 20)
     listing = remote(f"herdr pane read {pane} --source recent-unwrapped --lines 200")
     # herdr can't classify the fake agent's screen ("unknown"); a real Claude Code shows idle.
     check("parent lists its helper (running, with a state)",

@@ -265,7 +265,7 @@ def s_timeout(client: Client):
     refused = wait_for(lambda: "RESULT HTTP" in pane_text(pane), 90, 2)
     check("omac denied on timeout", refused and "RESULT HTTP 000" in pane_text(pane), pane_text(pane)[-300:])
     check("stale decision pane closed itself", wait_for(lambda: not decision_panes(pane) and not popup_open(), 10),
-          remote("pgrep -fa ask.py"))
+          remote(procs("ask[.]py")))
     check("pane released after timeout", wait_for(lambda: pane_states().get(pane) != "blocked", 15),
           str(pane_states()))
     check("no pending requests left",
@@ -320,11 +320,17 @@ def s_action_while_popup(client: Client):
         check("new agent's decision pane", decide(client, "6", new, 30))
 
 
+def procs(pattern: str) -> str:
+    """Shell command listing processes (pid and command line) matching an ERE; `pgrep -a` is
+    Linux-only (macOS's pgrep prints only pids)."""
+    return f"ps -axo pid=,command= | grep -E {shlex.quote(pattern)} | grep -v 'grep -E' || true"
+
+
 def sidecar_reported(session_id: str) -> bool:
     """True once a herdr-bridge sidecar has reported exactly `session_id` to herdr. (Matching any
     "reported session" line once let another agent's report satisfy this check.)"""
-    return f"reported session {session_id} " in remote(
-        "cat ~/.local/state/omac/run/*/logs/*.log 2>/dev/null")
+    return f"reported session {session_id} " in remote(       # Linux: ~/.local/state; macOS: $TMPDIR
+        'cat ~/.local/state/omac/run/*/logs/*.log "${TMPDIR:-/tmp}"/omac/omac-*/logs/*.log 2>/dev/null')
 
 
 def pane_by_cwd(cwd: str) -> str | None:
@@ -381,9 +387,9 @@ def s_resume(client: Client):
             return None
         restored = wait_for(resumed_pane, 40, 2)
         check("restored pane resumed the same session", restored)
-        procs = remote("pgrep -fa 'omac continue' || true")
+        procs_ = remote(procs("omac continue"))
         check("resume runs inside omac (omac continue claude-code -s <id>)",
-              f"omac continue claude-code -s {sid}" in procs, procs)
+              f"omac continue claude-code -s {sid}" in procs_, procs_)
         check("resumed agent re-reported its session",
               restored and "SessionStart hook exit 0" in pane_text(restored))
     finally:
@@ -637,7 +643,7 @@ def s_orchestrate(client: Client):
     if child:
         ctext = pane_text(child)
         check("helper runs under omac (sandboxed)", "fake-claude: started" in ctext and "omac" in remote(
-            f"pgrep -af 'omac start claude-code' | head -5"), ctext[-400:])
+            procs("omac start claude-code") + " | head -5"), ctext[-400:])
         check("helper's files checked out (inside the sandbox)",
               remote(f"cat {worktree}/README 2>/dev/null").strip() == "hello", remote(f"ls -la {worktree}"))
         check("helper is on its own branch", remote(f"git -C {worktree} branch --show-current").strip() == "helper-one")
@@ -769,7 +775,7 @@ def main(names: list[str]) -> int:
                 SCENARIOS[name](client)
             except ScenarioTimeout:
                 check(f"{name} finished within {SCENARIO_LIMIT.get(name, 120)}s", False,
-                      remote("pgrep -fa 'ask.py|zenity|omac start' | cut -c1-100; "
+                      remote(procs("ask[.]py|zenity|omac start") + " | cut -c1-100; "
                              "ls ~/.local/state/herdr/plugins/omac-herdr/requests/"))
             finally:
                 signal.alarm(0)

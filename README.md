@@ -5,7 +5,7 @@ A [herdr](https://herdr.dev) plugin that runs coding agents sandboxed by
 stays intact: herdr sees and manages each agent, and you answer every sandbox decision
 inside herdr, also when you're attached over SSH.
 
-> **Status: 0.4.0.** Starting agents, answering sandbox decisions in herdr, sandboxed restore/resume,
+> **Status: 0.4.1.** Starting agents, answering sandbox decisions in herdr, sandboxed restore/resume,
 > helper agents (orchestration), setup, cleanup and the doctor work in the herdr TUI and the Herdr app.
 > See [SPEC.md](SPEC.md) for the design and [notes/findings.md](notes/findings.md) for the research behind it.
 

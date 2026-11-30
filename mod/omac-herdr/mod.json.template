@@ -59,6 +59,32 @@
         ]
       },
       "words": "omac herdr check"
+    },
+    {
+      "title": "omac: clean up (old records, leftover helper worktrees)",
+      "command": "tab.new",
+      "group": "omac",
+      "args": {
+        "argv": [
+          "sh",
+          "-c",
+          "\"$HOME/.local/bin/omac-herdr\" cleanup"
+        ]
+      },
+      "words": "omac herdr cleanup worktree prune"
+    },
+    {
+      "title": "omac: set up (install omac if needed, update the skill)",
+      "command": "tab.new",
+      "group": "omac",
+      "args": {
+        "argv": [
+          "sh",
+          "-c",
+          "\"$HOME/.local/bin/omac-herdr\" setup"
+        ]
+      },
+      "words": "omac herdr setup install update"
     }
   ]
 }

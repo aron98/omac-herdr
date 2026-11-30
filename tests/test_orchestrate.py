@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugin"))
 from omac_herdr import core, gitwt, orchestrate, registry  # noqa: E402
 
-spec = importlib.util.spec_from_file_location("sidecar_o", ROOT / "skill/herdr-bridge/scripts/sidecar.py")
+spec = importlib.util.spec_from_file_location("sidecar_o", ROOT / "skill/omac-herdr/scripts/sidecar.py")
 sidecar = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sidecar)
 

@@ -1,4 +1,4 @@
-// Simulates OpenCode v1 and v2 plugin hosts around skill/herdr-bridge/hooks/opencode-herdr-bridge.js.
+// Simulates OpenCode v1 and v2 plugin hosts around skill/omac-herdr/hooks/opencode-herdr-bridge.js.
 // Run: node --test tests/opencode_hook.test.mjs  (also run by tests/test_opencode_hook.py)
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -7,7 +7,7 @@ import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
 
-const HOOK = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "skill", "herdr-bridge", "hooks",
+const HOOK = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "skill", "omac-herdr", "hooks",
   "opencode-herdr-bridge.js");
 let n = 0;
 async function load(env) {

@@ -1,0 +1,2 @@
+# herdr client config for the e2e test client (HERDR_CONFIG_PATH).
+onboarding = false

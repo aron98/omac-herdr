@@ -5,8 +5,8 @@ A [herdr](https://herdr.dev) plugin that runs coding agents sandboxed by
 stays intact: herdr sees and manages each agent, and you answer every sandbox decision
 inside herdr, also when you're attached over SSH.
 
-> **Status: phase 3 of 4.** Starting agents, answering sandbox decisions in herdr, sandboxed
-> restore/resume, the doctor and helper agents (orchestration) work. Polish (phase 4) is next.
+> **Status: 0.4.0.** Starting agents, answering sandbox decisions in herdr, sandboxed restore/resume,
+> helper agents (orchestration), setup, cleanup and the doctor work in the herdr TUI and the Herdr app.
 > See [SPEC.md](SPEC.md) for the design and [notes/findings.md](notes/findings.md) for the research behind it.
 
 ## Why
@@ -35,31 +35,40 @@ inside herdr, also when you're attached over SSH.
 
 ## Install
 
-**herdr TUI:**
+omac-herdr needs [omac](https://github.com/TNG/oh-my-agentic-coder) (the sandbox) and Python 3.9+.
+The setup step below installs omac for you if it is missing (Homebrew on macOS; on Debian/Ubuntu/WSL
+the release's `.deb`, checked against its checksums, with `sudo`), in a terminal where you see every step.
+
+**herdr TUI** (from the [herdr plugin marketplace](https://herdr.dev/plugins/)):
 
 ```sh
 herdr plugin install aron98/omac-herdr
-# then, inside herdr, enable sandboxed restore once:
-herdr plugin action invoke omac-herdr.install-skill
+herdr plugin action invoke omac-herdr.setup     # inside herdr: omac if needed, the skill, the command
 ```
 
-**Herdr app + Herdr Core:** clone the repository, then run the installer:
+**Herdr app + Herdr Core:** download a [release](https://github.com/aron98/omac-herdr/releases) (or clone
+the repository) to a folder of its own, then run setup:
 
 ```sh
 git clone https://github.com/aron98/omac-herdr.git ~/omac-herdr
-python3 ~/omac-herdr/plugin/install_core.py
+python3 ~/omac-herdr/plugin/setup.py
 ```
 
 On the app machine this installs the mod (command palette entries, decision dialog) and the
-sandbox icons. On every machine agents run on, it installs the `omac-herdr` command, the
-herdr-bridge omac skill, and registers it with omac. `--app` / `--agent` installs just one part.
+sandbox icons. On every machine agents run on, it installs the `omac-herdr` command and the
+omac-herdr omac skill, and registers it with omac. `install_core.py --app` / `--agent` installs just
+one part; `install_core.py --uninstall` removes what it installed.
+
+**TNG's ACE catalogue:** install the "Parallel agents" starter pack (or the `omac-herdr` skill): the TNG
+installer copies and registers the skill, and its install script fetches the pinned release and does
+the rest (herdr plugin, Herdr app part, command).
 
 **Agents on another machine** (an SSH server, or **WSL** on Windows) in the Herdr app:
 
 ```sh
-# on the agent machine (needs omac and python3):
+# on the agent machine:
 git clone https://github.com/aron98/omac-herdr.git ~/omac-herdr
-python3 ~/omac-herdr/plugin/install_core.py --agent
+python3 ~/omac-herdr/plugin/setup.py
 # on the computer running the Herdr app:
 hc machine add you@server                                        # an SSH server
 hc machine add --via 'wsl.exe -d Ubuntu -e sh -c' --name wsl     # WSL, on Windows
@@ -103,16 +112,19 @@ description = "omac: start Claude Code (sandboxed)"
   focus: other agents stay usable. Click a choice to answer it, or press its key (1-9, a, b, …) and Enter. Enter alone is
   omac's default (Deny), Esc/q cancels. Same controls in the herdr TUI and the Herdr app. A countdown shows when omac denies on its own. An agent never has more than one
   decision pane; its requests come one after the other. Sandboxed agents show as "Claude Code (omac)".
-- **Enable restore:** run `omac-herdr.install-skill` once. It installs the
-  herdr-bridge omac skill (plus an OpenCode plugin if OpenCode is present) and runs
-  `omac register herdr-bridge --global` in a new tab, so you see what omac registers. Run it again after
+- **Update the skill:** `omac-herdr.install-skill` (part of setup) installs the
+  omac-herdr omac skill (plus an OpenCode plugin if OpenCode is present) and runs
+  `omac register omac-herdr --global` (per harness) in a new tab, so you see what omac registers. Run it again after
   updating the plugin.
 - **Doctor:** `omac-herdr.doctor` opens a report: versions, configuration, skill
   registration, and live sandbox probes that confirm, on your machine, that sandboxed agents can't
-  write the plugin or reach herdr.
+  write the plugin or reach herdr. It also says what `cleanup` would remove.
+- **Cleanup:** `omac-herdr.cleanup` (or `omac-herdr cleanup`, or the palette entry) removes what agents
+  and helpers left behind: old agent records, orphaned mailboxes and requests, and worktrees of helpers
+  that no longer run (clean ones; with uncommitted changes only after you say yes). Branches stay.
 - **New worktrees:** when herdr creates a worktree you get a notification. Agents are never started
   automatically, because a new worktree is a new omac project.
-- **Helper agents:** a sandboxed agent can start sandboxed helper agents through the herdr-bridge
+- **Helper agents:** a sandboxed agent can start sandboxed helper agents through the omac-herdr
   skill (its `SKILL.md` tells the agent how). Each helper gets a new branch in its own worktree
   (`~/.herdr/worktrees/<repo>/<branch>`) and appears as its own workspace (herdr) or a child
   terminal in the agent's space (Herdr app). **You allow every helper** in a decision pane that shows
@@ -166,7 +178,8 @@ Optional, in `config.json` inside the plugin's config dir (`herdr plugin config-
 herdr-plugin.toml   plugin manifest
 plugin/             launcher, popup, herdr socket client
 relay/              zenity / osascript stand-ins used by omac's supervisor
-skill/herdr-bridge/ omac skill: sidecar + OpenCode hook (Claude's hook is passed inline)
+skill/omac-herdr/   omac skill (mount herdr-bridge): sidecar + OpenCode hook (Claude's hook is passed inline)
+tools/ace/          the ACE catalogue package (templates + sync.sh)
 tests/              unit tests (python3 -m unittest)
 e2e/                Linux container with sshd, herdr, omac for over-SSH tests
 notes/              research findings behind the design

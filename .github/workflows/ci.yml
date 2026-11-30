@@ -69,13 +69,36 @@ jobs:
           cp -r "$PWD" ~/repo && cd ~/repo   # Linux filesystem: no drvfs permission or lock quirks
           python3 -m unittest discover -s tests -v
 
+  e2e:
+    name: e2e (herdr TUI + Herdr Core over SSH, Linux container)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      OMAC_VERSION: "0.14.0"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: omac release (pinned, checked against the release's checksums)
+        run: |
+          asset="oh-my-agentic-coder_${OMAC_VERSION}_linux_x86_64.tar.gz"
+          gh release download "v$OMAC_VERSION" --repo TNG/oh-my-agentic-coder -p "$asset" -p checksums.txt -D "$RUNNER_TEMP/omac"
+          (cd "$RUNNER_TEMP/omac" && sha256sum -c checksums.txt --ignore-missing && tar xzf "$asset" omac)
+      - name: Start the container (herdr, omac, Herdr Core, sshd)
+        run: OMAC_BIN="$RUNNER_TEMP/omac/omac" e2e/run.sh
+      - name: Scenarios (a local herdr client over SSH, like a user)
+        run: PATH="$PWD/e2e/bin:$PATH" python3 e2e/scenarios.py
+      - name: Container logs on failure
+        if: failure()
+        run: |
+          e2e/ssh.sh 'tail -n 100 ~/.config/herdr/herdr-server.log ~/.local/state/omac/sandbox.log 2>/dev/null' || true
+
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [unit-linux, unit-macos, unit-wsl]
+    needs: [unit-linux, unit-macos, unit-wsl, e2e]
     runs-on: ubuntu-latest
     steps:
       - name: All required jobs passed
         run: |
           [ "${{ needs.unit-linux.result }}" = success ] && [ "${{ needs.unit-macos.result }}" = success ] \
-            && [ "${{ needs.unit-wsl.result }}" = success ]
+            && [ "${{ needs.unit-wsl.result }}" = success ] && [ "${{ needs.e2e.result }}" = success ]

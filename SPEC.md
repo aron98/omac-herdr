@@ -91,8 +91,8 @@ Every change must keep these. Each one has a test (§9).
 | **launcher** (`plugin/launch.py`) | host, in the agent's pane | plugin root | Builds the env and `exec`s `omac start|continue <harness>`. It is the single code path for launch **and** resume. |
 | **relay** (`relay/zenity`, `relay/osascript`) | host, child of omac's supervisor | plugin root (`relay/`) | Stands in for omac's dialog programs and forwards each decision to a herdr popup. |
 | **popup** (`plugin/ask.py`) | host, herdr popup | plugin root | Shows one decision and writes back the chosen label. |
-| **herdr-bridge skill** (`skill/herdr-bridge/`) | sidecar on host; `SKILL.md` + hook files read by the sandbox | each harness's own skill dir (`~/.claude/skills/herdr-bridge/`, `~/.config/opencode/skills/herdr-bridge/`), registered globally per harness. omac runs the sidecar from the snapshot taken at registration (`~/.config/omac/skills-v2`, sandbox: read-only), so an agent editing its skill dir changes nothing on the host (omac reports drift) | Narrow agent → herdr channel (session, orchestration). The harness must see `SKILL.md`: Claude Code doesn't read omac's shared `~/.config/agents/skills`. |
-| **hooks** (`skill/herdr-bridge/hooks/`) | inside the sandbox | the skill dir (read-only) | A Claude settings file passed with `--settings`, and an OpenCode plugin. They call the sidecar through the facade. |
+| **omac-herdr skill** (`skill/omac-herdr/`, mount `herdr-bridge`; called herdr-bridge before 0.4) | sidecar on host; `SKILL.md` + hook files read by the sandbox | each harness's own skill dir (`~/.claude/skills/omac-herdr/`, `~/.config/opencode/skills/omac-herdr/`), registered globally per harness. omac runs the sidecar from the snapshot taken at registration (`~/.config/omac/skills-v2`, sandbox: read-only), so an agent editing its skill dir changes nothing on the host (omac reports drift) | Narrow agent → herdr channel (session, orchestration). The harness must see `SKILL.md`: Claude Code doesn't read omac's shared `~/.config/agents/skills`. |
+| **hooks** (`skill/omac-herdr/hooks/`) | inside the sandbox | the skill dir (read-only) | A Claude settings file passed with `--settings`, and an OpenCode plugin. They call the sidecar through the facade. |
 
 Language: **Python 3.9+, stdlib only**, for every component. That means no build step and no
 dependencies. It works on macOS and Linux and matches herdr's and omac's own examples.
@@ -358,7 +358,8 @@ on = "worktree.created"   # offer to start an agent
 herdr-plugin.toml        plugin manifest (repo root = plugin root)
 plugin/                  launch.py, ask.py, actions, herdr socket client (lib)
 relay/                   zenity, osascript (executables, no extension)
-skill/herdr-bridge/      SKILL.md, omac.yaml, scripts/sidecar.py, hooks/
+skill/omac-herdr/        SKILL.md, omac.yaml (mount herdr-bridge), scripts/sidecar.py, hooks/
+tools/ace/               the ACE catalogue package: templates + sync.sh (not in release archives)
 tests/                   unittest: parsing, validation, argv building
 e2e/                     Linux container (sshd + herdr + omac) + scripted remote client
 notes/                   findings behind the design
@@ -408,12 +409,20 @@ plugin/omac_herdr/frontends/  (planned, §12) TUI and Core adapters for relay/si
 2c. **Remote machines for the Herdr app** (WSL, SSH servers): decision terminals in the agent's tab, the
     `omac-herdr` command in `~/.local/bin` (palette entries and programs.json run it through a login shell, so
     they work in spaces on any machine), installer split into `--app` / `--agent`, doctor, e2e with a headless
-    Herdr Core. Windows: app part only; agents run in WSL (CI runs the unit tests in WSL 2). Untested with the
-    real Windows app.
+    Herdr Core. Windows: app part only; agents run in WSL (CI runs the unit tests in WSL 2). Tested with the
+    real Windows app (Windows 11, WSL2 Ubuntu 24.04).
 3. **Orchestration** (G5), both front ends (§4.6): agent records and profiles, the spawn confirmation, worktrees
     created without running repo code, children started by the launcher with their task as the initial prompt,
     own-children-only prompt/read/wait, a child → parent mailbox. Not blocked on omac#542 (§4.6).
-4. **Polish**: herdr plugin marketplace + Herdr mod gallery packaging, docs, config UI, remote-machine decisions for Core (Q9 remote, Q12).
+4. **Polish** (0.4.0): `cleanup` (doctor report + command: stale records, mailboxes, requests,
+    sessions; helper worktrees that no longer run, clean ones only unless the user says yes; branches only
+    reported); `setup` (installs omac visibly if missing: Homebrew, or the release `.deb` sha256-checked
+    before `sudo dpkg -i`; then the rest; a startup notice when something is missing); releases (tag
+    `vX.Y.Z` = `herdr-plugin.toml` version → GitHub release with the `git archive` tarball and its sha256);
+    the e2e suite in CI; the skill renamed to `omac-herdr` (ACE's category prefix; mount unchanged); the ACE
+    package (`tools/ace/sync.sh` → `ace-packages/skills/omac/omac-herdr`, install scripts that fetch the
+    pinned release); profiles with `auto_approve`.
+5. **Later:** herdr TUI on native Windows, Herdr mod gallery listing, config UI.
 
 ## 12. Herdr app + Herdr Core front end (design)
 

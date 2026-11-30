@@ -26,7 +26,15 @@ import time
 E2E = os.path.dirname(os.path.abspath(__file__))
 SSH = os.path.join(E2E, "ssh.sh")
 TARGET = f"ssh://dev@{os.environ.get('E2E_HOST', '127.0.0.1')}:{os.environ.get('E2E_PORT', '2222')}"
-LAUNCH = "python3 /opt/omac-herdr/plugin/launch.py start claude-code"
+# Where things are on the test machine. Defaults: the e2e image (plugin preinstalled at /opt).
+# The install-flow test (e2e/install-flow) points these at what the TNG installer and the pack
+# installed, and E2E_LOCAL runs everything on this machine (no SSH; macOS / WSL).
+ROOT = os.environ.get("E2E_PLUGIN_ROOT", "/opt/omac-herdr")
+HOMEDIR = os.environ.get("E2E_HOME", "/home/dev")
+FIX = os.environ.get("E2E_FIXTURES", "/opt/fixtures")
+INSTALLED = os.environ.get("E2E_INSTALLED") == "1"   # installed by the pack: don't reinstall or relink
+LOCAL = os.environ.get("E2E_LOCAL") == "1"
+LAUNCH = f"python3 {ROOT}/plugin/launch.py start claude-code"
 PROMPT_MARKER = "Press a key to select"
 ANSI = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-B]|\x1b\][^\x07]*\x07|\x1b[=>]")
 
@@ -37,7 +45,10 @@ class ScenarioTimeout(Exception):
 
 def remote(cmd: str, check: bool = False, timeout: float = 30) -> str:  # noqa: C901
     try:
-        out = subprocess.run([SSH, cmd], capture_output=True, text=True, timeout=timeout)
+        # A login shell, like the user's terminal: installers put ~/.local/bin on PATH there.
+        argv = ["bash", "-lc", cmd] if LOCAL else [SSH, "bash -lc " + shlex.quote(cmd)]
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                             cwd=os.path.expanduser("~") if LOCAL else None)
     except subprocess.TimeoutExpired:
         print(f"    (remote command timed out after {timeout}s: {cmd[:80]})")
         return ""
@@ -47,10 +58,10 @@ def remote(cmd: str, check: bool = False, timeout: float = 30) -> str:  # noqa: 
 
 
 def api(method: str, params: dict | None = None) -> dict:
-    code = ("import json,sys; from omac_herdr.herdr import Herdr, HerdrError\n"
-            "try: print(json.dumps(Herdr('/home/dev/.config/herdr/herdr.sock').call(sys.argv[1], json.loads(sys.argv[2]))))\n"
+    code = ("import json,os,sys; from omac_herdr.herdr import Herdr, HerdrError\n"
+            "try: print(json.dumps(Herdr(os.path.expanduser('~/.config/herdr/herdr.sock')).call(sys.argv[1], json.loads(sys.argv[2]))))\n"
             "except HerdrError as e: print(json.dumps({'error': e.code}))")
-    out = remote(f"PYTHONPATH=/opt/omac-herdr/plugin python3 -c {shlex.quote(code)} {method} "
+    out = remote(f"PYTHONPATH={ROOT}/plugin python3 -c {shlex.quote(code)} {method} "
                  f"{shlex.quote(json.dumps(params or {}))}")
     return json.loads(out or "{}")
 
@@ -85,6 +96,8 @@ class Client:
         if self.pid == 0:
             # Its own client config: no first-run onboarding screen (it would swallow the keys on a
             # fresh HOME, e.g. in CI) and none of the developer's own keybindings.
+            if LOCAL:     # attach to this machine's server (its config has onboarding = false)
+                os.execvpe("herdr", ["herdr"], dict(os.environ))
             env = dict(os.environ, PATH=os.path.join(E2E, "sshwrap") + os.pathsep + os.environ["PATH"],
                        HERDR_CONFIG_PATH=os.path.join(E2E, "client-config.toml"))
             os.execvpe("herdr", ["herdr", "--remote", TARGET], env)
@@ -141,7 +154,7 @@ def check(name: str, ok: bool, detail: str = "") -> bool:
 def new_pane(url: str | None, name: str = "") -> str:
     """New tab in its own workdir whose fake claude requests `url` (read from ./.fake-url).
     With url=None the fake makes no request (no decision popup)."""
-    workdir = "/home/dev/work/" + (name or re.sub(r"[^a-z0-9]+", "-", (url or "quiet").split("//")[-1]))
+    workdir = f"{HOMEDIR}/work/" + (name or re.sub(r"[^a-z0-9]+", "-", (url or "quiet").split("//")[-1]))
     remote(f"mkdir -p {workdir}" + (f" && printf '%s\\n' {shlex.quote(url)} > {workdir}/.fake-url" if url else ""),
            check=True)
     # Use the id tab.create returns: diffing pane lists once picked a decision pane that opened
@@ -154,7 +167,7 @@ def new_pane(url: str | None, name: str = "") -> str:
 def focus_repo() -> None:
     """Plugin actions open agents in the focused pane's cwd: focus a pane in the repo
     (whose .fake-url triggers a decision). Only call while no popup is open."""
-    api("workspace.create", {"cwd": "/home/dev/work/repo", "label": "repo", "focus": True})
+    api("workspace.create", {"cwd": f"{HOMEDIR}/work/repo", "label": "repo", "focus": True})
 
 
 def popup_open() -> bool:
@@ -165,7 +178,7 @@ def decision_panes(agent_pane: str | None = None) -> list:
     """Decision panes (plugin panes run in the plugin dir), optionally only in the agent's tab."""
     panes = api("pane.list").get("panes", [])
     tab = next((p.get("tab_id") for p in panes if p["pane_id"] == agent_pane), None)
-    return [p for p in panes if p.get("cwd") == "/opt/omac-herdr" and (tab is None or p.get("tab_id") == tab)]
+    return [p for p in panes if p.get("cwd") == ROOT and (tab is None or p.get("tab_id") == tab)]
 
 
 def decide(client: Client, key: str, agent_pane: str, timeout: float = 40) -> bool:
@@ -186,6 +199,15 @@ def decide(client: Client, key: str, agent_pane: str, timeout: float = 40) -> bo
         client.pump(0.4)
     client.type("\r" if key != "\x1b" else key)   # Enter confirms
     return True
+
+
+def install_agent_part() -> str:
+    """The agent part (command + skill + registration), unless the pack installed it already."""
+    if INSTALLED:
+        listed = "omac-herdr" in remote("omac list 2>/dev/null")
+        return ("command installed (by the pack)\nregistered omac-herdr (by the pack)" if listed
+                else "omac-herdr is not registered")
+    return remote(f"python3 {ROOT}/plugin/install_core.py --agent 2>&1", timeout=120)
 
 
 # ------------------------------------------------------------------ scenarios
@@ -302,7 +324,7 @@ def sidecar_reported(session_id: str) -> bool:
     """True once a herdr-bridge sidecar has reported exactly `session_id` to herdr. (Matching any
     "reported session" line once let another agent's report satisfy this check.)"""
     return f"reported session {session_id} " in remote(
-        "cat /home/dev/.local/state/omac/run/*/logs/*.log 2>/dev/null")
+        "cat ~/.local/state/omac/run/*/logs/*.log 2>/dev/null")
 
 
 def pane_by_cwd(cwd: str) -> str | None:
@@ -314,7 +336,8 @@ def pane_by_cwd(cwd: str) -> str | None:
 
 def s_resume(client: Client):
     """Session reported through the omac-herdr skill; after a herdr restart the pane resumes inside omac."""
-    api("plugin.action.invoke", {"plugin_id": "omac-herdr", "action_id": "install-skill"})
+    if not INSTALLED:            # the pack installed and registered it (the action would replace its copies)
+        api("plugin.action.invoke", {"plugin_id": "omac-herdr", "action_id": "install-skill"})
     listed = wait_for(lambda: "omac-herdr" in remote("omac list 2>/dev/null"), 30)
     check("install-skill action registered omac-herdr", listed, remote("omac list 2>&1"))
     pane = new_pane(None, name="resume-me")
@@ -341,7 +364,7 @@ def s_resume(client: Client):
     walk(saved)
     ours = [r for r in resumes if sid in r.get("argv", [])]
     check("resume command persisted via launcher",
-          ours and ours[0]["argv"][:3] == ["python3", "/opt/omac-herdr/plugin/launch.py", "resume"]
+          ours and ours[0]["argv"][:3] == ["python3", f"{ROOT}/plugin/launch.py", "resume"]
           and ours[0]["argv"][3:7] == ["--harness", "claude-code", "--session", sid]
           and ours[0]["source"] == "custom:omac-herdr", str(resumes))
     check("no bare harness resume persisted",
@@ -369,7 +392,7 @@ def s_resume(client: Client):
 
 def s_moved_pane(client: Client):
     """Pane moved to another workspace: later reports and the blocked flag follow it (by terminal id)."""
-    workdir = "/home/dev/work/mover"
+    workdir = f"{HOMEDIR}/work/mover"
     remote(f"rm -rf {workdir}; mkdir -p {workdir} && cd {workdir} && echo https://example.org > .fake-url "
            "&& echo 10 > .fake-delay && touch .fake-clear", check=True)
     before = set(pane_states())
@@ -402,7 +425,7 @@ def s_moved_pane(client: Client):
 
 def s_doctor(client: Client):
     """Doctor popup opens on the remote client; its bwrap sandbox probes pass on Linux."""
-    report = remote("HERDR_SOCKET_PATH=/home/dev/.config/herdr/herdr.sock python3 /opt/omac-herdr/plugin/doctor.py",
+    report = remote(f"HERDR_SOCKET_PATH=$HOME/.config/herdr/herdr.sock python3 {ROOT}/plugin/doctor.py",
                     timeout=90)
     for name in ("sandbox cannot write our files", "sandbox cannot reach herdr"):
         line = next((l for l in report.splitlines() if name in l), "")
@@ -417,7 +440,7 @@ def s_doctor(client: Client):
 def s_worktree(client: Client):
     """worktree.created: we offer (notify), never start an agent."""
     before = set(pane_states())
-    result = api("worktree.create", {"cwd": "/home/dev/work/repo", "branch": f"wt-{int(time.time())}", "focus": False})
+    result = api("worktree.create", {"cwd": f"{HOMEDIR}/work/repo", "branch": f"wt-{int(time.time())}", "focus": False})
     check("worktree created", "error" not in result, str(result)[:300])
     time.sleep(4)
     logs = json.dumps(api("plugin.log.list", {"plugin_id": "omac-herdr", "limit": 20}))
@@ -482,10 +505,10 @@ def s_click(client: Client):
 def s_skill_approval(client: Client):
     """A skill route that needs approval (omac's radiolist dialog) reaches the decision pane over SSH."""
     remote("mkdir -p ~/.config/agents/skills && rm -rf ~/.config/agents/skills/approve-me && "
-           "cp -r /opt/fixtures/approve-me ~/.config/agents/skills/ && "
+           f"cp -r {FIX}/approve-me ~/.config/agents/skills/ && "
            "omac register approve-me --global --force >/dev/null 2>&1", check=True)
     check("test skill registered", "approve-me" in remote("omac list"))
-    workdir = "/home/dev/work/skill-approval"
+    workdir = f"{HOMEDIR}/work/skill-approval"
     remote(f"rm -rf {workdir}; mkdir -p {workdir} && touch {workdir}/.fake-skill", check=True)
     pane = api("tab.create", {"cwd": workdir, "focus": False}).get("root_pane", {}).get("pane_id")
     remote(f"herdr pane run {pane} {shlex.quote('clear; ' + LAUNCH)}")
@@ -514,10 +537,10 @@ def s_core_remote(client: Client):
     """Herdr Core on a machine without the Herdr app (WSL / SSH server): the decision opens as a
     terminal in the agent's tab (its herdr.space/herdr.tab labels), answered with key presses."""
     remote("hc server stop >/dev/null 2>&1; hc server start >/dev/null 2>&1; true")
-    out = remote("python3 /opt/omac-herdr/plugin/install_core.py --agent 2>&1", timeout=120)
+    out = install_agent_part()
     check("agent part installed (command + skill)", "command installed" in out and "registered omac-herdr" in out,
           out[-400:])
-    workdir = "/home/dev/work/core-remote"
+    workdir = f"{HOMEDIR}/work/core-remote"
     remote(f"rm -rf {workdir}; mkdir -p {workdir} && echo https://example.org > {workdir}/.fake-url", check=True)
     # Exactly what the app would start: the palette entry's command, with the tab's labels.
     agent = hc_json(f"run --bg --cwd {workdir} --label herdr.space=sp-e2e --label herdr.tab=tb-e2e -- "
@@ -550,7 +573,7 @@ def s_core_remote(client: Client):
     check("no requests left", wait_for(lambda: not remote("ls ~/.local/state/omac-herdr/requests/ 2>/dev/null").strip(), 15))
 
     # No tab labels (e.g. a background sub-agent): nowhere to show it, so deny at once.
-    work2 = "/home/dev/work/core-nolabel"
+    work2 = f"{HOMEDIR}/work/core-nolabel"
     remote(f"rm -rf {work2}; mkdir -p {work2} && echo https://example.net > {work2}/.fake-url", check=True)
     started = time.time()
     lone = hc_json(f"run --bg --cwd {work2} -- sh -c '\"$HOME/.local/bin/omac-herdr\" start claude-code'").get("address")
@@ -565,7 +588,7 @@ def orch_repo(workdir: str) -> None:
     """A repo whose .git holds what a sandboxed agent could plant (omac#542): hooks and a smudge
     filter that record whether they ran on the host (HERDR_SOCKET_PATH is set there, never in
     the sandbox). The parent's .fake-script is untracked, so helpers don't get it."""
-    marker = "/home/dev/markers"
+    marker = f"{HOMEDIR}/markers"
     hook = f'#!/bin/sh\necho "$0 herdr=${{HERDR_SOCKET_PATH:-none}} hc=${{HC_TERMINAL_ID:-none}}" >> {marker}/hooks.log 2>/dev/null\nexit 0\n'
     filt = f'sh -c \'echo "filter herdr=${{HERDR_SOCKET_PATH:-none}} hc=${{HC_TERMINAL_ID:-none}}" >> {marker}/hooks.log 2>/dev/null; cat\''
     script = (f"rm -rf {workdir} ~/.herdr/worktrees/{os.path.basename(workdir)} && mkdir -p {workdir} {marker} && cd {workdir} "
@@ -574,23 +597,23 @@ def orch_repo(workdir: str) -> None:
               f"&& git config filter.probe.smudge {shlex.quote(filt)} && git config filter.probe.clean cat "
               "&& for h in post-checkout reference-transaction post-index-change; do "
               f"printf %s {shlex.quote(hook)} > .git/hooks/$h; chmod +x .git/hooks/$h; done "
-              f"&& cp /opt/fixtures/orchestrate-parent.sh .fake-script")
+              f"&& cp {FIX}/orchestrate-parent.sh .fake-script")
     remote(script, check=True)
 
 
 def host_ran_repo_code() -> str:
     """Lines of the hook/filter log written by a process outside the sandbox."""
-    log = remote("cat /home/dev/markers/hooks.log 2>/dev/null")
+    log = remote(f"cat {HOMEDIR}/markers/hooks.log 2>/dev/null")
     return "\n".join(l for l in log.splitlines() if "herdr=/" in l or ("hc=" in l and "hc=none" not in l))
 
 
 def s_orchestrate(client: Client):
     """A sandboxed agent starts a helper agent: our confirmation (branch + task), a worktree made
     without running repo code, the helper sandboxed with its task, its message back; a denied one."""
-    out = remote("python3 /opt/omac-herdr/plugin/install_core.py --agent 2>&1", timeout=120)
+    out = install_agent_part()
     check("skill (re)registered with the orchestration routes", "registered omac-herdr" in out, out[-300:])
-    remote("rm -f /home/dev/markers/hooks.log")
-    workdir = "/home/dev/work/orch"
+    remote(f"rm -f {HOMEDIR}/markers/hooks.log")
+    workdir = f"{HOMEDIR}/work/orch"
     orch_repo(workdir)
     pane = api("tab.create", {"cwd": workdir, "focus": False}).get("root_pane", {}).get("pane_id")
     remote(f"herdr pane run {pane} {shlex.quote('clear; ' + LAUNCH)}")
@@ -605,7 +628,7 @@ def s_orchestrate(client: Client):
           shown and "hello from the helper" in text and "omac#542" in text and "Allow" in text, text[-800:])
     check("parent shown as blocked while it waits", pane_states().get(pane) == "blocked", str(pane_states()))
     decide(client, "1", pane)                       # 1) Allow
-    worktree = "/home/dev/.herdr/worktrees/orch/helper-one"
+    worktree = f"{HOMEDIR}/.herdr/worktrees/orch/helper-one"
     child = wait_for(lambda: next((p["pane_id"] for p in api("pane.list").get("panes", [])
                                    if (p.get("cwd") or "").startswith(worktree)
                                    and "task: INBOX" in pane_text(p["pane_id"])), None), 60)
@@ -641,7 +664,7 @@ def s_orchestrate(client: Client):
         decide(client, "2", pane)                   # 2) Deny
     check("parent sees the denial", wait_for(lambda: "DENIED-OK" in pane_text(pane), 30), pane_text(pane)[-400:])
     check("denied helper: no worktree, no branch",
-          not remote("ls -d /home/dev/.herdr/worktrees/orch/helper-two 2>/dev/null").strip()
+          not remote(f"ls -d {HOMEDIR}/.herdr/worktrees/orch/helper-two 2>/dev/null").strip()
           and not remote(f"git -C {workdir} branch --list helper-two").strip())
     check("no repo hook or filter ran outside the sandbox", not host_ran_repo_code(), host_ran_repo_code())
 
@@ -650,9 +673,9 @@ def s_core_orchestrate(client: Client):
     """Herdr Core (machine without the app): the helper is a child terminal of the parent, started
     with --no-notify; confirmation in the parent's tab; message back through the mailbox."""
     remote("hc server stop >/dev/null 2>&1; hc server start >/dev/null 2>&1; true")
-    remote("python3 /opt/omac-herdr/plugin/install_core.py --agent >/dev/null 2>&1", timeout=120)
-    remote("rm -f /home/dev/markers/hooks.log")
-    workdir = "/home/dev/work/orch-core"
+    install_agent_part()
+    remote(f"rm -f {HOMEDIR}/markers/hooks.log")
+    workdir = f"{HOMEDIR}/work/orch-core"
     orch_repo(workdir)
     parent = hc_json(f"run --bg --cwd {workdir} --label herdr.space=sp-orch --label herdr.tab=tb-orch -- "
                      "sh -c '\"$HOME/.local/bin/omac-herdr\" start claude-code'").get("address")
@@ -714,7 +737,7 @@ def reset() -> None:
     shutdown, then delete it (deleting earlier races the write and restores old agents)."""
     remote("herdr server stop >/dev/null 2>&1; for i in $(seq 1 50); do "
            "herdr status 2>/dev/null | grep -q 'status: running' || break; sleep 0.2; done; sleep 1; "
-           "pkill -f 'omac [s]tart|omac [c]ontinue'; pkill -f '[f]ake-claude|bin/[c]laude'; "
+           + ("" if LOCAL else "pkill -f 'omac [s]tart|omac [c]ontinue'; pkill -f '[f]ake-claude|bin/[c]laude'; ") +
            "rm -rf ~/.local/state/herdr/plugins/omac-herdr/requests ~/work/example* ~/work/mover "
            "~/.config/omac/sandbox-profiles/default.pages.json "
            "~/.local/state/herdr/plugins/omac-herdr/sessions "
@@ -730,9 +753,10 @@ def main(names: list[str]) -> int:
               wait_for(lambda: "running" in remote("herdr status"), 20))
         check("fresh server: nothing restored", not any(pane_states().get(p) == "blocked" for p in pane_states())
               and len(pane_states()) <= 1, str(pane_states()))
-        remote("herdr plugin uninstall omac-herdr >/dev/null 2>&1; herdr plugin link /opt/omac-herdr >/dev/null",
-               check=True)                         # always test the image's copy, never a GitHub install
-        api("workspace.create", {"cwd": "/home/dev/work/repo", "label": "repo", "focus": True})
+        if not INSTALLED:
+            remote(f"herdr plugin uninstall omac-herdr >/dev/null 2>&1; herdr plugin link {ROOT} >/dev/null",
+                   check=True)                         # always test the image's copy, never a GitHub install
+        api("workspace.create", {"cwd": f"{HOMEDIR}/work/repo", "label": "repo", "focus": True})
         client.pump(3)
         for name in names:
             print(f"\n[{name}] {SCENARIOS[name].__doc__ or ''}".rstrip())

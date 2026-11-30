@@ -64,6 +64,18 @@ class ConfigError(ValueError):
     pass
 
 
+# ---------------------------------------------------------------- PATH
+def extend_path(path: Optional[str] = None) -> str:
+    """PATH plus the usual user install dirs that exist but are missing (appended, so the user's
+    order wins). Installers put omac, claude and opencode in ~/.local/bin, which many shells only
+    add for login shells; `herdr --remote` starts its server (and so every pane) without one."""
+    parts = [p for p in (path if path is not None else os.environ.get("PATH", "")).split(os.pathsep) if p]
+    for extra in (str(Path.home() / ".local" / "bin"), "/opt/homebrew/bin", "/usr/local/bin"):
+        if extra not in parts and os.path.isdir(extra):
+            parts.append(extra)
+    return os.pathsep.join(parts)
+
+
 # ---------------------------------------------------------------- harnesses
 def normalize_harness(name: str) -> str:
     name = HARNESS_ALIASES.get(name, name)

@@ -24,6 +24,9 @@ from omac_herdr import core  # noqa: E402
 from omac_herdr import frontends, gitwt, registry  # noqa: E402
 from omac_herdr.herdr import Herdr, HerdrError  # noqa: E402
 
+from omac_herdr.core import extend_path  # noqa: E402
+os.environ["PATH"] = extend_path()       # ~/.local/bin etc. (core.extend_path)
+
 
 def parse(argv):
     parser = argparse.ArgumentParser(prog="omac-herdr launch")

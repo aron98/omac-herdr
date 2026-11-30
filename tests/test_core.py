@@ -185,5 +185,18 @@ class ConfigTests(unittest.TestCase):
                 core.load_config(self.write(data))
 
 
+
+
+class ExtendPathTests(unittest.TestCase):
+    def test_adds_existing_user_dirs_after_the_users_path(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as home:
+            (Path(home) / ".local" / "bin").mkdir(parents=True)
+            with mock.patch.object(Path, "home", return_value=Path(home)), \
+                    mock.patch("os.path.isdir", side_effect=lambda d: d == f"{home}/.local/bin"):
+                self.assertEqual(core.extend_path("/usr/bin:/bin"), f"/usr/bin:/bin:{home}/.local/bin")
+                self.assertEqual(core.extend_path(f"{home}/.local/bin:/usr/bin"), f"{home}/.local/bin:/usr/bin")
+
 if __name__ == "__main__":
     unittest.main()

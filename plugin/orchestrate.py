@@ -18,6 +18,9 @@ sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
 
 from omac_herdr import core, orchestrate  # noqa: E402
 
+from omac_herdr.core import extend_path  # noqa: E402
+os.environ["PATH"] = extend_path()       # ~/.local/bin etc. (core.extend_path)
+
 
 def main(argv) -> int:
     if argv[:1] == ["request"]:

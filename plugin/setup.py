@@ -20,6 +20,9 @@ sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
 import install_core  # noqa: E402
 from omac_herdr import omacinstall  # noqa: E402
 
+from omac_herdr.core import extend_path  # noqa: E402
+os.environ["PATH"] = extend_path()       # ~/.local/bin etc. (core.extend_path)
+
 
 def ask(question: str) -> bool:
     if not sys.stdin.isatty():

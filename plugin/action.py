@@ -22,6 +22,9 @@ sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
 from omac_herdr import core, install           # noqa: E402
 from omac_herdr.herdr import Herdr, HerdrError  # noqa: E402
 
+from omac_herdr.core import extend_path  # noqa: E402
+os.environ["PATH"] = extend_path()       # ~/.local/bin etc. (core.extend_path)
+
 
 def _new_pane_id(result: dict) -> str:
     for key in ("root_pane", "pane"):

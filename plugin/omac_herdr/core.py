@@ -60,9 +60,12 @@ OMAC_ARG_ALLOWLIST = {
 # extra directories, the session or the working directory (Claude Code's --permission-mode,
 # --settings, --add-dir, --mcp-config, --resume; OpenCode's --auto, positional <directory>,
 # --server), and bare positional values (Claude Code's prompt, OpenCode's project directory).
+# OpenCode: none. Its interactive command (v2.3.2) has no --model/-m (only `opencode run` and
+# `opencode mini` do): it prints its usage and exits, so the agent and every resume would fail.
+# Its config route (OPENCODE_CONFIG_CONTENT) is stripped by omac in the sandbox. Claude Code only for now.
 HARNESS_ARG_ALLOWLIST: Dict[str, Dict[str, str]] = {
     "claude-code": {"--model": "model", "--fallback-model": "model", "--effort": "word"},
-    "opencode": {"--model": "model", "-m": "model"},
+    "opencode": {},
 }
 HARNESS_ARG_VALUE_RE = {
     "model": r"[A-Za-z0-9][A-Za-z0-9._:/@#+\[\]-]{0,127}",   # opus, anthropic/claude-sonnet-4-5#high, x[1m]
@@ -358,6 +361,9 @@ def validate_harness_args(harness: str, args: object) -> List[str]:
     allowed = HARNESS_ARG_ALLOWLIST[harness]
     if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
         raise ValueError("harness args must be a list of strings")
+    if args and not allowed:
+        raise ValueError(f"--harness-arg is Claude Code only for now: {harness}'s interactive interface "
+                         "has no supported way to choose the model")
     if len(args) > HARNESS_ARGS_MAX:
         raise ValueError(f"at most {HARNESS_ARGS_MAX} --harness-arg values")
     out: List[str] = []

@@ -25,9 +25,13 @@ class HarnessArgValidationTests(unittest.TestCase):
         self.assertEqual(v("claude", ["--model=claude-opus-4-5[1m]"]), ["--model", "claude-opus-4-5[1m]"])
         self.assertEqual(v("claude-code", ["--model", "sonnet", "--fallback-model", "haiku", "--effort", "high"]),
                          ["--model", "sonnet", "--fallback-model", "haiku", "--effort", "high"])
-        self.assertEqual(v("opencode", ["--model", "anthropic/claude-sonnet-4-5#high"]),
-                         ["--model", "anthropic/claude-sonnet-4-5#high"])
-        self.assertEqual(v("opencode", ["-m", "openai/gpt-5"]), ["-m", "openai/gpt-5"])
+        self.assertEqual(v("opencode", []), [])
+
+    def test_opencode_refused(self):
+        # OpenCode's interactive command has no --model/-m (v2.3.2): Claude Code only for now
+        for args in (["--model", "anthropic/claude-sonnet-4-5#high"], ["-m", "openai/gpt-5"], ["--model=a/b"]):
+            with self.assertRaisesRegex(ValueError, "Claude Code only"):
+                core.validate_harness_args("opencode", args)
 
     def test_refused_flags(self):
         refused = {
@@ -67,8 +71,6 @@ class HarnessArgValidationTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=args):
                 v("claude-code", args)
         with self.assertRaises(ValueError):
-            v("opencode", ["-m", "a/b", "--model", "c/d"])      # the same flag twice
-        with self.assertRaises(ValueError):
             v("claude-code", ["--model", "opus"] * 9)           # more than HARNESS_ARGS_MAX
         for bad in ("--model opus", ("--model", "opus"), ["--model", 3], None):
             with self.assertRaises(ValueError):
@@ -84,9 +86,10 @@ class HarnessArgValidationTests(unittest.TestCase):
             core.harness_args("opencode", user_args=["--auto"])
 
     def test_omac_argv_keeps_elements(self):
-        argv = core.omac_argv("start", "opencode", [], harness_args=core.harness_args(
-            "opencode", user_args=["--model", "anthropic/claude-opus-4-5"]))
-        self.assertEqual(argv, ["omac", "start", "opencode", "--", "--model", "anthropic/claude-opus-4-5"])
+        argv = core.omac_argv("start", "claude-code", [], harness_args=core.harness_args(
+            "claude-code", user_args=["--model", "claude-opus-4-5[1m]"]))
+        self.assertEqual(argv[:4], ["omac", "start", "claude-code", "--"])
+        self.assertEqual(argv[-2:], ["--model", "claude-opus-4-5[1m]"])
 
 
 class SplitHarnessArgsTests(unittest.TestCase):
@@ -110,6 +113,18 @@ class SplitHarnessArgsTests(unittest.TestCase):
         args = launch.parse(["start", "opencode", "--harness-arg", "-m", "--harness-arg", "a/b"])
         self.assertEqual((args.harness, args.harness_args), ("opencode", ["-m", "a/b"]))
         self.assertEqual(launch.parse(["start"]).harness_args, [])
+
+    def test_prefixes_refused(self):
+        # argparse must not read a prefix as --harness-arg (the value would be silently dropped)
+        for argv in (["start", "claude-code", "--harness-a", "opus"],
+                     ["start", "claude-code", "--harness-ar", "opus"],
+                     ["start", "claude-code", "--harness-ar=--model=opus"],
+                     ["start", "claude-code", "--harness", "opus"],
+                     ["resume", "--harness-a", "opus"],
+                     ["start", "claude-code", "--work", "/tmp"]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit, msg=argv) as cm:
+                launch.parse(argv)
+            self.assertEqual(cm.exception.code, 2, argv)
 
 
 class LaunchTests(unittest.TestCase):
@@ -156,10 +171,18 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(plan["harness_args"], ["--model", "opus"])
         self.assertEqual(plan["argv"].index("--"), 3)
 
-    def test_start_equals_form_and_opencode(self):
-        code, plan, err = self.dry_run("opencode", "--harness-arg=--model=openai/gpt-5")
+    def test_start_equals_form(self):
+        code, plan, err = self.dry_run("claude-code", "--harness-arg=--model=opus")
         self.assertEqual(code, 0, err)
-        self.assertEqual(plan["argv"][-2:], ["--model", "openai/gpt-5"])
+        self.assertEqual(plan["argv"][-2:], ["--model", "opus"])
+
+    def test_start_opencode_refused(self):
+        code, plan, err = self.dry_run("opencode", "--harness-arg=--model=openai/gpt-5")
+        self.assertEqual(code, 2)
+        self.assertIn("Claude Code only", err)
+        code, plan, err = self.dry_run("opencode")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(plan["harness_args"], [])
 
     def test_start_without_harness_args_unchanged(self):
         code, plan, err = self.dry_run("claude-code")
@@ -213,15 +236,33 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(plan["argv"][:3], ["omac", "continue", "claude-code"])
         self.assertEqual(plan["argv"][-2:], ["--model", "opus"])
 
-        # a record that no longer validates fails closed (no resume), never runs it unchecked
+        # a record that no longer validates is never run: the agent resumes without it (a warning),
+        # so a bad record can't make every restore fail
         registry.update(state, agent_id, harness_args=["--add-dir", "/"])
-        code, _, err = self.run_main(resume)
-        self.assertEqual(code, 2)
+        code, out, err = self.run_main(resume)
+        self.assertEqual(code, 0, err)
+        self.assertIn("resuming without the stored harness args", err)
+        plan = json.loads(out)
+        self.assertNotIn("--add-dir", plan["argv"])
+        self.assertEqual(plan["harness_args"], [])
 
         # without a record: no harness args
         code, out, err = self.run_main(resume[:-3] + ["--dry-run"])
         self.assertEqual(code, 0, err)
         self.assertNotIn("--model", json.loads(out)["argv"])
+
+    def test_resume_opencode_record_from_0_5_0_draft(self):
+        # an OpenCode agent recorded with --model (accepted before) resumes without it
+        state = core.state_dir()
+        rec = registry.create_root(state, "opencode", str(self.workdir), "default", None)
+        registry.update(state, rec["id"], harness_args=["--model", "anthropic/claude-opus-4-5"])
+        code, out, err = self.run_main(["resume", "--harness", "opencode", "--session", "ses_abc",
+                                        "--workdir", str(self.workdir), "--agent-id", rec["id"], "--dry-run"])
+        self.assertEqual(code, 0, err)
+        plan = json.loads(out)
+        self.assertEqual(plan["argv"][:3], ["omac", "continue", "opencode"])
+        self.assertNotIn("--model", plan["argv"])
+        self.assertIn("Claude Code only", err)
 
     def test_wrapper_passes_arguments_through(self):
         text = install.wrapper_text(Path("/opt/omac-herdr"))

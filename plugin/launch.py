@@ -31,7 +31,13 @@ os.environ["PATH"] = extend_path()       # ~/.local/bin etc. (core.extend_path)
 def split_harness_args(argv):
     """Take every `--harness-arg VALUE` / `--harness-arg=VALUE` out of argv before argparse,
     which would read a value like `--model` as an option of its own. Returns (rest, values);
-    each value stays one argv element (validated later by core.validate_harness_args)."""
+    each value stays one argv element (validated later by core.validate_harness_args).
+
+    It scans the whole argv, so it also takes a `--harness-arg` meant as another option's value
+    (`--workdir --harness-arg ...`). No caller passes such values today (resume argv carries
+    absolute paths and checked IDs); keep that in mind before adding an option whose value may
+    start with `--harness-arg`. Prefixes such as `--harness-a` are refused by argparse
+    (allow_abbrev=False in parse)."""
     rest, values = [], []
     i = 0
     while i < len(argv):
@@ -55,9 +61,11 @@ def parse(argv):
         argv, harness_args = split_harness_args(list(argv))
     except ValueError as exc:
         raise SystemExit(fail(str(exc)))
-    parser = argparse.ArgumentParser(prog="omac-herdr launch")
+    # allow_abbrev=False: argparse must not take `--harness-a VALUE` as `--harness-arg` (which
+    # split_harness_args didn't see, so the value would be silently dropped); a prefix is an error.
+    parser = argparse.ArgumentParser(prog="omac-herdr launch", allow_abbrev=False)
     sub = parser.add_subparsers(dest="command", required=True)
-    start = sub.add_parser("start")
+    start = sub.add_parser("start", allow_abbrev=False)
     start.add_argument("harness", nargs="?")
     start.add_argument("--workdir")
     start.add_argument("--profile", help="orchestration profile from config.json (default: default_profile)")
@@ -66,7 +74,7 @@ def parse(argv):
                             "--harness-arg --model --harness-arg opus (only model flags; SPEC §4.1)")
     start.add_argument("--child", help=argparse.SUPPRESS)
     start.add_argument("--dry-run", action="store_true")
-    resume = sub.add_parser("resume")
+    resume = sub.add_parser("resume", allow_abbrev=False)
     resume.add_argument("--harness")
     resume.add_argument("--session")
     resume.add_argument("--workdir")
@@ -150,6 +158,19 @@ def last_session(workdir: Path) -> "dict | None":
     return best
 
 
+def stored_harness_args(harness: str, stored: object) -> list:
+    """A resumed agent's recorded --harness-arg values, if they still validate. If they don't
+    (an older release accepted them, or the record was changed), resume without them, with a
+    warning: dropping them only loses the model choice, and failing would fail every restore."""
+    if not stored:
+        return []
+    try:
+        return core.validate_harness_args(harness, stored)
+    except ValueError as exc:
+        print(f"omac-herdr: resuming without the stored harness args ({exc})", file=sys.stderr)
+        return []
+
+
 def main(argv=None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
     if args.harness_args and args.command != "start":
@@ -201,7 +222,10 @@ def main(argv=None) -> int:
 
     # Extra harness args: a new agent's from --harness-arg, a resumed agent's from its record
     # (host state), validated again either way. Helpers never get any.
-    user_args = args.harness_args if args.command == "start" else (resumed or {}).get("harness_args") or []
+    if args.command == "start":
+        user_args = args.harness_args
+    else:
+        user_args = stored_harness_args(harness, (resumed or {}).get("harness_args"))
     try:
         user_args = core.validate_harness_args(harness, user_args)
         extra = core.harness_args(harness, task=task, auto_approve=bool(limits["auto_approve"]),

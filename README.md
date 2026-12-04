@@ -5,7 +5,7 @@ A [herdr](https://herdr.dev) plugin that runs coding agents sandboxed by
 stays intact: herdr sees and manages each agent, and you answer every sandbox decision
 inside herdr, also when you're attached over SSH.
 
-> **Status: 0.4.1.** Starting agents, answering sandbox decisions in herdr, sandboxed restore/resume,
+> **Status: 0.5.0.** Starting agents, answering sandbox decisions in herdr, sandboxed restore/resume,
 > helper agents (orchestration), setup, cleanup and the doctor work in the herdr TUI and the Herdr app.
 > See [SPEC.md](SPEC.md) for the design and [notes/findings.md](notes/findings.md) for the research behind it.
 
@@ -161,6 +161,15 @@ Optional, in `config.json` inside the plugin's config dir (`herdr plugin config-
   own) and `harnesses`. Claude Code asks once to accept bypass mode. Start an
   agent under a profile with `launch.py start claude-code --profile swarm` (or
   `omac-herdr start claude-code --profile swarm` in Herdr Core); its helpers inherit it.
+- `--harness-arg ARG` (on `start`, repeatable, **Claude Code only for now**): one extra argument for the
+  harness, passed as one argv element (never through a shell), e.g.
+  `omac-herdr start claude-code --harness-arg --model --harness-arg opus` or `--harness-arg=--model=opus`.
+  Only model flags are accepted: `--model`, `--fallback-model`, `--effort`, each once with one value. Anything
+  else (permission, settings, directory, session or tool flags, a bare prompt) is refused, because it could
+  loosen what the harness does or where it runs ([SPEC §4.1](SPEC.md#41-launch-g1), step 5a). OpenCode refuses
+  the option: its interactive command (v2.3.2) has no model flag. A resumed agent keeps the ones it was
+  started with (or resumes without them, with a warning, if they no longer pass the check); helper agents
+  don't take or inherit them.
 
 ```json
 {

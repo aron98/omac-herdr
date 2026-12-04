@@ -54,6 +54,21 @@ OMAC_ARG_ALLOWLIST = {
     "--ephemeral-cache": None,
     "--cache-scope": ("global", "config", "workdir"),
 }
+# Extra harness arguments a user may pass with `start --harness-arg` (SPEC §4.1). An allowlist,
+# not a denylist: only flags that choose the model, each with one value. Everything else is
+# refused, in particular flags that change permissions, settings, hooks, tools, MCP servers,
+# extra directories, the session or the working directory (Claude Code's --permission-mode,
+# --settings, --add-dir, --mcp-config, --resume; OpenCode's --auto, positional <directory>,
+# --server), and bare positional values (Claude Code's prompt, OpenCode's project directory).
+HARNESS_ARG_ALLOWLIST: Dict[str, Dict[str, str]] = {
+    "claude-code": {"--model": "model", "--fallback-model": "model", "--effort": "word"},
+    "opencode": {"--model": "model", "-m": "model"},
+}
+HARNESS_ARG_VALUE_RE = {
+    "model": r"[A-Za-z0-9][A-Za-z0-9._:/@#+\[\]-]{0,127}",   # opus, anthropic/claude-sonnet-4-5#high, x[1m]
+    "word": r"[a-z][a-z0-9_-]{0,31}",
+}
+HARNESS_ARGS_MAX = 16
 # herdr's rules for a reported resume_argv (src/agent_resume.rs).
 RESUME_MAX_ELEMENTS = 64
 RESUME_MAX_BYTES = 8192
@@ -335,6 +350,42 @@ def validate_omac_args(args: object) -> List[str]:
     return out
 
 
+def validate_harness_args(harness: str, args: object) -> List[str]:
+    """`start --harness-arg` values, each one argv element of the harness (never a shell word).
+    Allowed: the flags in HARNESS_ARG_ALLOWLIST, each at most once, with its value as the next
+    element or as `--flag=value`. Raises ValueError for anything else (S2)."""
+    harness = normalize_harness(harness)
+    allowed = HARNESS_ARG_ALLOWLIST[harness]
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        raise ValueError("harness args must be a list of strings")
+    if len(args) > HARNESS_ARGS_MAX:
+        raise ValueError(f"at most {HARNESS_ARGS_MAX} --harness-arg values")
+    out: List[str] = []
+    seen = set()
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        flag, eq, value = arg.partition("=")
+        if flag not in allowed:
+            kind = "value without a flag" if not arg.startswith("-") else "flag"
+            raise ValueError(f"--harness-arg {arg!r}: {kind} not allowed for {harness} "
+                             f"(allowed: {', '.join(allowed)}, each with one value)")
+        if not eq:
+            if i + 1 >= len(args):
+                raise ValueError(f"--harness-arg {flag} needs a value (another --harness-arg)")
+            i += 1
+            value = args[i]
+        if not re.fullmatch(HARNESS_ARG_VALUE_RE[allowed[flag]], value):
+            raise ValueError(f"--harness-arg {flag}: invalid value {value!r}")
+        name = "--model" if flag == "-m" else flag
+        if name in seen:
+            raise ValueError(f"--harness-arg {flag} given twice")
+        seen.add(name)
+        out += [flag, value]
+        i += 1
+    return out
+
+
 def effective_relay_mode(mode: str, platform: str = sys.platform, frontend: Optional[str] = None) -> str:
     """auto = relay on every platform and front end: decisions appear in herdr / the Herdr
     app. On macOS that needs omac's AppleScript to parse; anything unexpected falls back to
@@ -385,10 +436,11 @@ def claude_settings() -> str:
 
 
 def harness_args(harness: str, skill: Optional[Path] = None, task: Optional[str] = None,
-                 auto_approve: bool = False) -> List[str]:
+                 auto_approve: bool = False, user_args: Optional[List[str]] = None) -> List[str]:
     """Extra harness args. Claude gets the session hook inline via --settings, so
     nothing is written to the agent-writable ~/.claude and the hook definition
     always comes from the host. OpenCode loads its hook as a plugin (SPEC §4.3).
+    `user_args` (`start --harness-arg`) are validated again here.
     `task` (a child's first prompt, SPEC §4.6) is passed as one argv element, never
     typed into a terminal."""
     harness = normalize_harness(harness)
@@ -397,6 +449,8 @@ def harness_args(harness: str, skill: Optional[Path] = None, task: Optional[str]
         args += ["--settings", claude_settings()]
     if auto_approve:
         args += AUTO_APPROVE_ARGS[harness]
+    if user_args:
+        args += validate_harness_args(harness, user_args)
     if task is not None:                 # last: Claude Code takes the prompt as its final argument
         args += ["--prompt", task] if harness == "opencode" else [task]
     return args

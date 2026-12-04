@@ -114,6 +114,24 @@ Revisit if startup latency matters.
 5. Harness args:
    - claude-code: `-- --settings <skill>/hooks/claude-settings.json`, if the skill is installed
    - opencode: the plugin is loaded via the config (see §10 Q3)
+   - the profile's `auto_approve` flags (§7), then the user's `--harness-arg` values (below)
+5a. **`--harness-arg ARG`** (repeatable, `start` only): one extra argv element for the harness, e.g.
+   `omac-herdr start claude-code --harness-arg --model --harness-arg opus` (or `--harness-arg=--model=opus`).
+   Each value is one element of the argv we `exec` (S2): never split, never seen by a shell. The launcher takes
+   the values out of its own argv before parsing it, so a value may start with `-`. Rule (an allowlist,
+   `core.HARNESS_ARG_ALLOWLIST`): only flags that choose the model, each at most once and each with one value
+   (the next `--harness-arg`, or `--flag=value`):
+   - claude-code: `--model`, `--fallback-model` (value `[A-Za-z0-9][A-Za-z0-9._:/@#+\[\]-]{0,127}`), `--effort` (a lowercase word);
+   - opencode: `--model` / `-m` (same value rule, e.g. `anthropic/claude-sonnet-4-5#high`).
+   Everything else is refused before anything starts, in particular flags that change permissions, settings,
+   hooks, tools, MCP servers, extra directories, the session or the server (Claude Code's `--permission-mode`,
+   `--dangerously-skip-permissions`, `--settings`, `--add-dir`, `--mcp-config`, `--agent`, `--resume`; OpenCode's
+   `--auto`, `--server`, `--session`, `--agent`) and bare values (Claude Code's prompt, OpenCode's
+   `<directory>`, which would change the working directory). At most 16 values. The accepted list is stored in
+   the agent's record (host state, §4.6) and re-applied, validated again, when the agent is resumed (§4.4);
+   a stored list that no longer validates means no resume. Helper agents (`--child`) refuse the option: their
+   argv comes only from their approved record, and they don't inherit the parent's harness args. The herdr
+   TUI actions and the Herdr app's palette and `programs.json` entries start agents without it.
 6. If `omac start` refuses (unregistered or changed skill, missing config), the pane shows omac's
    own message. The launcher adds a one-line hint pointing at `omac-herdr: doctor`.
    Nothing is auto-registered.
@@ -196,7 +214,8 @@ Hooks:
 
 - herdr prefers a reported `resume_argv` over its built-in `claude --resume` (verified). On
   restore it types the command into the pane's shell. `launch.py resume` re-applies the same env
-  as §4.1 and `exec`s `omac continue <harness> -s <id>` in `--workdir`.
+  as §4.1 and `exec`s `omac continue <harness> -s <id>` in `--workdir`, with the `--harness-arg` values
+  stored in the agent's record (§4.1 step 5a) when `--agent-id` names one. `resume` itself takes no `--harness-arg`.
 - No report means no resume: the pane comes back as a shell. We never report a bare harness command.
 - `doctor` warns if `[session] resume_agents_on_restore` is on **and** herdr's official
   `herdr:claude`/`herdr:opencode` integrations are installed, because an unsandboxed claude pane
@@ -371,7 +390,7 @@ plugin/omac_herdr/frontends/  (planned, §12) TUI and Core adapters for relay/si
 
 | Level | What | Where |
 |---|---|---|
-| Unit | zenity/osascript argv parsing, label round-trip, session-ID validation, resume argv rules, harness mapping, S3 path check | `python3 -m unittest`, local |
+| Unit | zenity/osascript argv parsing, label round-trip, session-ID validation, resume argv rules, harness mapping, `--harness-arg` parsing and refusals (start, resume, `--child`), S3 path check | `python3 -m unittest`, local |
 | Security | S1: the sandbox can't connect to the herdr socket or read `~/.config/herdr`. S3: relay/plugin dirs aren't writable from the sandbox. S4: the sidecar rejects foreign pane/source/argv fields. S6: a relay error means deny. | `e2e/` + local macOS probes |
 | E2E Linux over SSH | local `herdr --remote` client → Linux container. Cases: network prompt allow/deny, late attach, timeout (stale popup closed), queued prompts, skill-route approval, session report → restart server → `omac continue` typed, detection under bwrap | `e2e/` |
 | E2E macOS local | observe mode flags blocked and the native dialog still answers; detection under sandbox-exec | manual checklist |
@@ -422,6 +441,7 @@ plugin/omac_herdr/frontends/  (planned, §12) TUI and Core adapters for relay/si
     the e2e suite in CI; the skill renamed to `omac-herdr` (ACE's category prefix; mount unchanged); the ACE
     package (`tools/ace/sync.sh` → `ace-packages/skills/omac/omac-herdr`, install scripts that fetch the
     pinned release); profiles with `auto_approve`.
+    0.5.0: `start --harness-arg` (§4.1 step 5a), for the Herdr Project Dashboard's per-run model.
 5. **Later:** herdr TUI on native Windows, Herdr mod gallery listing, config UI.
 
 ## 12. Herdr app + Herdr Core front end (design)

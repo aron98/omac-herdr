@@ -1,6 +1,6 @@
 """Launch or resume an omac-sandboxed agent in the current herdr pane (SPEC §4.1, §4.4).
 
-  python3 launch.py start  <harness> [--workdir DIR] [--profile NAME] [--dry-run]
+  python3 launch.py start  <harness> [--workdir DIR] [--profile NAME] [--harness-arg ARG]... [--dry-run]
   python3 launch.py start  <harness> --child ID      (a helper agent started by the orchestrator)
   python3 launch.py resume --harness H --session ID --workdir DIR [--agent-id ID] [--dry-run]
 
@@ -28,13 +28,42 @@ from omac_herdr.core import extend_path  # noqa: E402
 os.environ["PATH"] = extend_path()       # ~/.local/bin etc. (core.extend_path)
 
 
+def split_harness_args(argv):
+    """Take every `--harness-arg VALUE` / `--harness-arg=VALUE` out of argv before argparse,
+    which would read a value like `--model` as an option of its own. Returns (rest, values);
+    each value stays one argv element (validated later by core.validate_harness_args)."""
+    rest, values = [], []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--harness-arg":
+            if i + 1 >= len(argv):
+                raise ValueError("--harness-arg needs a value")
+            values.append(argv[i + 1])
+            i += 2
+            continue
+        if arg.startswith("--harness-arg="):
+            values.append(arg[len("--harness-arg="):])
+        else:
+            rest.append(arg)
+        i += 1
+    return rest, values
+
+
 def parse(argv):
+    try:
+        argv, harness_args = split_harness_args(list(argv))
+    except ValueError as exc:
+        raise SystemExit(fail(str(exc)))
     parser = argparse.ArgumentParser(prog="omac-herdr launch")
     sub = parser.add_subparsers(dest="command", required=True)
     start = sub.add_parser("start")
     start.add_argument("harness", nargs="?")
     start.add_argument("--workdir")
     start.add_argument("--profile", help="orchestration profile from config.json (default: default_profile)")
+    start.add_argument("--harness-arg", metavar="ARG", action="append",
+                       help="one extra argument for the harness, repeatable, e.g. "
+                            "--harness-arg --model --harness-arg opus (only model flags; SPEC §4.1)")
     start.add_argument("--child", help=argparse.SUPPRESS)
     start.add_argument("--dry-run", action="store_true")
     resume = sub.add_parser("resume")
@@ -45,7 +74,9 @@ def parse(argv):
                         help="resume the newest stored session for this folder (Herdr Core)")
     resume.add_argument("--agent-id", help=argparse.SUPPRESS)
     resume.add_argument("--dry-run", action="store_true")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    args.harness_args = harness_args
+    return args
 
 
 def agent_state_dir(frontend: "str | None") -> Path:
@@ -121,6 +152,10 @@ def last_session(workdir: Path) -> "dict | None":
 
 def main(argv=None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
+    if args.harness_args and args.command != "start":
+        return fail("--harness-arg is only for start (a resumed agent keeps the ones it was started with)")
+    if args.harness_args and getattr(args, "child", None):
+        return fail("refusing to start: helper agents take no --harness-arg")
     if args.command == "resume":
         if args.last:
             rec = last_session(Path(os.path.realpath(args.workdir or os.getcwd())))
@@ -164,8 +199,13 @@ def main(argv=None) -> int:
     except core.ConfigError as exc:
         return fail(str(exc))
 
-    extra = core.harness_args(harness, task=task, auto_approve=bool(limits["auto_approve"]))
+    # Extra harness args: a new agent's from --harness-arg, a resumed agent's from its record
+    # (host state), validated again either way. Helpers never get any.
+    user_args = args.harness_args if args.command == "start" else (resumed or {}).get("harness_args") or []
     try:
+        user_args = core.validate_harness_args(harness, user_args)
+        extra = core.harness_args(harness, task=task, auto_approve=bool(limits["auto_approve"]),
+                                  user_args=user_args)
         if args.command == "start":
             argv_ = core.omac_argv("start", harness, config["omac_args"], harness_args=extra)
         else:
@@ -182,6 +222,7 @@ def main(argv=None) -> int:
     if args.dry_run:
         print(json.dumps({"argv": argv_, "cwd": str(workdir), "relay": mode, "frontend": frontend,
                           "profile": profile_name, "auto_approve": limits["auto_approve"], "child": bool(child),
+                          "harness_args": user_args,
                           "env": {k: env[k] for k in ("HERDR_AGENT", "OMAC_HERDR_HARNESS", "PATH") if k in env}},
                          indent=2))
         return 0
@@ -202,7 +243,8 @@ def main(argv=None) -> int:
         record = registry.update(state, resumed["id"], status="running", pid=os.getpid())
     else:
         record = registry.create_root(state, harness, str(workdir), profile_name, frontend)
-        record = registry.update(state, record["id"], pid=os.getpid())   # we exec omac: same pid
+        record = registry.update(state, record["id"], pid=os.getpid(),   # we exec omac: same pid
+                                 harness_args=user_args)
     if record is not None:
         env["OMAC_HERDR_AGENT_ID"] = record["id"]
     os.chdir(workdir)

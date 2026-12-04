@@ -161,6 +161,13 @@ Optional, in `config.json` inside the plugin's config dir (`herdr plugin config-
   own) and `harnesses`. Claude Code asks once to accept bypass mode. Start an
   agent under a profile with `launch.py start claude-code --profile swarm` (or
   `omac-herdr start claude-code --profile swarm` in Herdr Core); its helpers inherit it.
+- `--harness-arg ARG` (on `start`, repeatable): one extra argument for the harness, passed as one argv
+  element (never through a shell), e.g. `omac-herdr start claude-code --harness-arg --model --harness-arg opus`
+  or `--harness-arg=--model=opus`. Only model flags are accepted: Claude Code `--model`, `--fallback-model`,
+  `--effort`; OpenCode `--model` / `-m`, each once with one value. Anything else (permission, settings,
+  directory, session or tool flags, a bare prompt or directory) is refused, because it could loosen what the
+  harness does or where it runs ([SPEC §4.1](SPEC.md#41-launch-g1), step 5a). A resumed agent keeps the
+  ones it was started with; helper agents don't take or inherit them.
 
 ```json
 {

@@ -29,6 +29,13 @@ HARNESSES = {
 }
 MAX_BODY = 8192
 AGENT_ID_RE = r"[a-z0-9]{10}"
+# `omac-herdr start --model/--effort` for OpenCode (SPEC §4.1 step 5a, spike S7): the launcher
+# validates them and passes them in OMAC_HERDR_MODEL / OMAC_HERDR_EFFORT (env_passthrough); we
+# check them again and report them on GET /launch for the OpenCode plugin. Same rules as
+# core.validate_model / core.validate_effort (tests/test_sidecar.py checks both).
+MODEL_RE = r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,127}"
+VARIANT_RE = r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}"
+OPENCODE_EFFORT = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -70,6 +77,31 @@ def resume_argv(env, harness: str, session_id: str) -> Optional[List[str]]:
     if agent_id(env):
         argv += ["--agent-id", agent_id(env)]       # a resumed helper agent stays a helper agent
     return argv if resume_argv_ok(argv) else None
+
+
+def opencode_model(value: object) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    base, hash_, variant = value.partition("#")
+    provider, slash, model = base.partition("/")
+    if (not re.fullmatch(MODEL_RE, base) or (hash_ and not re.fullmatch(VARIANT_RE, variant))
+            or not slash or not model or model.startswith("/")):
+        return None
+    return value
+
+
+def launch_options(env) -> dict:
+    """GET /launch: the model and effort chosen at `omac-herdr start`, for the OpenCode plugin.
+    Only for OpenCode (Claude Code gets them on its command line); a value that doesn't validate
+    is reported as null, so the plugin keeps OpenCode's own default."""
+    out = {"model": None, "effort": None}
+    if env.get("OMAC_HERDR_HARNESS") != "opencode":
+        return out
+    out["model"] = opencode_model(env.get("OMAC_HERDR_MODEL"))
+    effort = env.get("OMAC_HERDR_EFFORT")
+    if effort in OPENCODE_EFFORT and out["model"] and "#" not in out["model"]:
+        out["effort"] = effort
+    return out
 
 
 def harness_for(env, body: dict) -> Optional[str]:
@@ -271,6 +303,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/status":
             return self.reply(200, {"ok": True, "herdr": bool(os.environ.get("HERDR_SOCKET_PATH")),
                                     "agent": agent_id(os.environ)})
+        if url.path == "/launch":
+            return self.reply(200, launch_options(os.environ))
         if ORCHESTRATION.fullmatch(url.path):
             query = {k: v for k, v in parse_qsl(url.query)[:8] if k == "lines" and v.isdigit()}
             return self.reply(*orchestrate(os.environ, "GET", url.path, query, {}))

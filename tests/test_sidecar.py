@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +40,60 @@ class SyncTests(unittest.TestCase):
     def test_same_resume_argv(self):
         self.assertEqual(sidecar.resume_argv(env(), "claude-code", CLAUDE_ID),
                          core.resume_argv("claude-code", CLAUDE_ID, "/home/dev/repo"))
+
+
+class LaunchOptionsTests(unittest.TestCase):
+    """GET /launch: the OpenCode model/effort from the launcher, validated again (spike S7)."""
+
+    def opts(self, **extra):
+        return sidecar.launch_options({"OMAC_HERDR_HARNESS": "opencode", **extra})
+
+    def test_same_rules_as_core(self):
+        self.assertEqual(sidecar.MODEL_RE, core.MODEL_RE)
+        self.assertEqual(sidecar.VARIANT_RE, core.VARIANT_RE)
+        self.assertEqual(sidecar.OPENCODE_EFFORT, core.EFFORT_LEVELS["opencode"])
+        for model in ("p/m", "p/m#high", "openrouter/org/m:free", "opus", "-p/m", "p/", "p//m", "p/m#",
+                      "p/m#a b", "p m/x", "p/m;x", "a" * 129 + "/m"):
+            try:
+                expected = core.validate_model("opencode", model)
+            except ValueError:
+                expected = None
+            self.assertEqual(sidecar.opencode_model(model), expected, model)
+
+    def test_reports_validated_values(self):
+        self.assertEqual(self.opts(OMAC_HERDR_MODEL="p/m", OMAC_HERDR_EFFORT="high"),
+                         {"model": "p/m", "effort": "high"})
+        self.assertEqual(self.opts(OMAC_HERDR_MODEL="p/m#low"), {"model": "p/m#low", "effort": None})
+        self.assertEqual(self.opts(), {"model": None, "effort": None})
+
+    def test_drops_what_does_not_pass(self):
+        self.assertEqual(self.opts(OMAC_HERDR_MODEL="--auto", OMAC_HERDR_EFFORT="high"),
+                         {"model": None, "effort": None})            # effort needs the model
+        self.assertEqual(self.opts(OMAC_HERDR_MODEL="p/m", OMAC_HERDR_EFFORT="ultra"),
+                         {"model": "p/m", "effort": None})
+        self.assertEqual(self.opts(OMAC_HERDR_MODEL="p/m#low", OMAC_HERDR_EFFORT="high"),
+                         {"model": "p/m#low", "effort": None})       # not both
+        self.assertEqual(sidecar.launch_options({"OMAC_HERDR_HARNESS": "claude-code", "OMAC_HERDR_MODEL": "p/m"}),
+                         {"model": None, "effort": None})            # Claude Code: argv, not the plugin
+
+    def test_http_route(self):
+        import threading
+        import urllib.request
+        server = sidecar.Server(("127.0.0.1", 0), sidecar.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with unittest.mock.patch.dict(os.environ, {"OMAC_HERDR_HARNESS": "opencode", "OMAC_HERDR_MODEL": "p/m",
+                                                   "OMAC_HERDR_EFFORT": "max"}):
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # never a proxy
+            with opener.open(f"http://127.0.0.1:{server.socket.getsockname()[1]}/launch", timeout=5) as res:
+                self.assertEqual(json.loads(res.read()), {"model": "p/m", "effort": "max"})
+
+    def test_manifest_passes_and_allows_it(self):
+        text = (ROOT / "skill/omac-herdr/omac.yaml").read_text()
+        for var in ("OMAC_HERDR_MODEL", "OMAC_HERDR_EFFORT"):
+            self.assertIn(f"    - {var}\n", text)
+        self.assertIn('      - match: "GET /launch"\n        approval: none\n', text)
 
 
 class SessionReportTests(unittest.TestCase):

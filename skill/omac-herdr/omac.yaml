@@ -23,15 +23,20 @@ sidecar:
     - HC_TERMINAL_ID
     - HERDR_AGENT
     - OMAC_HERDR_AGENT_ID
+    # `omac-herdr start opencode --model/--effort`, reported on GET /launch for the OpenCode plugin.
+    - OMAC_HERDR_MODEL
+    - OMAC_HERDR_EFFORT
   limits:
     max_body_bytes: 8192
-  # /status and /session only describe the agent's own pane. The orchestration routes act
+  # /status, /launch and /session only describe the agent's own pane and launch. The orchestration routes act
   # only on this agent's own helper agents; starting one is confirmed by omac-herdr's own
   # dialog, which shows the branch and task (omac's approval prompt can't show the body).
   # Anything else asks (unlisted routes default to "required").
   approvals:
     endpoints:
       - match: "GET /status"
+        approval: none
+      - match: "GET /launch"
         approval: none
       - match: "POST /session"
         approval: none

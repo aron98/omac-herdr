@@ -5,7 +5,7 @@ A [herdr](https://herdr.dev) plugin that runs coding agents sandboxed by
 stays intact: herdr sees and manages each agent, and you answer every sandbox decision
 inside herdr, also when you're attached over SSH.
 
-> **Status: 0.4.1.** Starting agents, answering sandbox decisions in herdr, sandboxed restore/resume,
+> **Status: 0.5.0 (unreleased; adds `start --model`/`--effort`).** Starting agents, answering sandbox decisions in herdr, sandboxed restore/resume,
 > helper agents (orchestration), setup, cleanup and the doctor work in the herdr TUI and the Herdr app.
 > See [SPEC.md](SPEC.md) for the design and [notes/findings.md](notes/findings.md) for the research behind it.
 
@@ -161,6 +161,18 @@ Optional, in `config.json` inside the plugin's config dir (`herdr plugin config-
   own) and `harnesses`. Claude Code asks once to accept bypass mode. Start an
   agent under a profile with `launch.py start claude-code --profile swarm` (or
   `omac-herdr start claude-code --profile swarm` in Herdr Core); its helpers inherit it.
+- `--model ID` and `--effort LEVEL` (on `start`, each at most once): the model and the reasoning effort,
+  e.g. `omac-herdr start claude-code --model opus --effort high` or
+  `omac-herdr start opencode --model anthropic/claude-sonnet-4-5 --effort high`. The model may use letters,
+  digits and `. _ - / : @` (OpenCode: `provider/model`, optionally `#variant`); the effort is `low`, `medium`,
+  `high`, `xhigh` or `max` (OpenCode also `none` and `minimal`). Anything else is refused before the agent
+  starts, and no value can start with `-`. Claude Code gets them as `--model`/`--effort`. OpenCode's interactive
+  command has no model flag, so the herdr-bridge sidecar hands them to omac-herdr's OpenCode plugin, which
+  sets the model on the primary agents (build, plan, …); the effort becomes the model's variant
+  (`provider/model#high`), and a level the model has no variant for falls back to its default. If anything
+  goes wrong, OpenCode keeps its default model. A resumed agent keeps the values it was started with (or
+  drops one, with a warning, that no longer passes the check); helper agents don't take or inherit them.
+  Details and limits: [SPEC §4.1](SPEC.md#41-launch-g1), step 5a.
 
 ```json
 {

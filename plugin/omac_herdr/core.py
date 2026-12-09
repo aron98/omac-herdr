@@ -54,6 +54,21 @@ OMAC_ARG_ALLOWLIST = {
     "--ephemeral-cache": None,
     "--cache-scope": ("global", "config", "workdir"),
 }
+# `start --model ID` / `--effort LEVEL` (SPEC §4.1 step 5a). Each is one value checked against a
+# strict pattern; it can never become a flag (the first character is a letter or digit) and never
+# reaches a shell. Claude Code gets `--model ID --effort LEVEL` on its command line; OpenCode, whose
+# interactive command has no model flag, gets them through the herdr-bridge sidecar and the
+# OpenCode plugin (env OMAC_HERDR_MODEL / OMAC_HERDR_EFFORT, env_passthrough; spike S7).
+# Keep in sync with skill/omac-herdr/scripts/sidecar.py and hooks/opencode-herdr-bridge.js.
+MODEL_RE = r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,127}"        # opus, claude-opus-4-5, provider/model
+VARIANT_RE = r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}"          # OpenCode's `provider/model#variant`
+EFFORT_LEVELS = {
+    "claude-code": ("low", "medium", "high", "xhigh", "max"),            # `claude --help` (2.1.332)
+    # OpenCode: the model's variant (`#<level>`); the names OpenCode gives reasoning variants. A
+    # level the chosen model has no variant for falls back to its default variant (checked, v2.3.2).
+    "opencode": ("none", "minimal", "low", "medium", "high", "xhigh", "max"),
+}
+LAUNCH_ENV = {"model": "OMAC_HERDR_MODEL", "effort": "OMAC_HERDR_EFFORT"}
 # herdr's rules for a reported resume_argv (src/agent_resume.rs).
 RESUME_MAX_ELEMENTS = 64
 RESUME_MAX_BYTES = 8192
@@ -335,6 +350,46 @@ def validate_omac_args(args: object) -> List[str]:
     return out
 
 
+def validate_model(harness: str, value: object) -> str:
+    """`start --model`. Letters, digits and . _ - / : @ (first a letter or digit), at most 128
+    characters, plus an optional `#variant` for OpenCode, which also needs `provider/model`.
+    Raises ValueError (S2)."""
+    harness = normalize_harness(harness)
+    if not isinstance(value, str):
+        raise ValueError("--model must be a string")
+    base, hash_, variant = value.partition("#")
+    if not re.fullmatch(MODEL_RE, base) or (hash_ and not re.fullmatch(VARIANT_RE, variant)):
+        raise ValueError(f"--model {value!r}: use letters, digits and . _ - / : @ (starting with a "
+                         "letter or digit, at most 128), with an optional #variant for OpenCode")
+    if harness == "claude-code" and hash_:
+        raise ValueError(f"--model {value!r}: Claude Code takes no #variant; use --effort")
+    if harness == "opencode":
+        provider, slash, model = base.partition("/")
+        if not slash or not model or model.startswith("/"):
+            raise ValueError(f"--model {value!r}: OpenCode needs provider/model (e.g. anthropic/claude-sonnet-4-5)")
+    return value
+
+
+def validate_effort(harness: str, value: object) -> str:
+    """`start --effort`: one of EFFORT_LEVELS for the harness. Raises ValueError (S2)."""
+    harness = normalize_harness(harness)
+    levels = EFFORT_LEVELS[harness]
+    if not isinstance(value, str) or value not in levels:
+        raise ValueError(f"--effort {value!r}: {harness} accepts {', '.join(levels)}")
+    return value
+
+
+def validate_launch_options(harness: str, model: object = None, effort: object = None) -> Dict[str, Optional[str]]:
+    """Both options together: {"model": ..., "effort": ...}, None where not given."""
+    out = {"model": None if model is None else validate_model(harness, model),
+           "effort": None if effort is None else validate_effort(harness, effort)}
+    if out["effort"] and out["model"] and "#" in out["model"]:
+        raise ValueError("give the effort either as --effort or as the model's #variant, not both")
+    if out["effort"] and not out["model"] and normalize_harness(harness) == "opencode":
+        raise ValueError("OpenCode: --effort needs --model (it picks that model's variant, provider/model#effort)")
+    return out
+
+
 def effective_relay_mode(mode: str, platform: str = sys.platform, frontend: Optional[str] = None) -> str:
     """auto = relay on every platform and front end: decisions appear in herdr / the Herdr
     app. On macOS that needs omac's AppleScript to parse; anything unexpected falls back to
@@ -385,10 +440,13 @@ def claude_settings() -> str:
 
 
 def harness_args(harness: str, skill: Optional[Path] = None, task: Optional[str] = None,
-                 auto_approve: bool = False) -> List[str]:
+                 auto_approve: bool = False, model: Optional[str] = None,
+                 effort: Optional[str] = None) -> List[str]:
     """Extra harness args. Claude gets the session hook inline via --settings, so
     nothing is written to the agent-writable ~/.claude and the hook definition
     always comes from the host. OpenCode loads its hook as a plugin (SPEC §4.3).
+    `model`/`effort` (`start --model/--effort`) are validated again here; only Claude Code
+    takes them as flags (OpenCode gets them through launch_env and its plugin).
     `task` (a child's first prompt, SPEC §4.6) is passed as one argv element, never
     typed into a terminal."""
     harness = normalize_harness(harness)
@@ -397,15 +455,28 @@ def harness_args(harness: str, skill: Optional[Path] = None, task: Optional[str]
         args += ["--settings", claude_settings()]
     if auto_approve:
         args += AUTO_APPROVE_ARGS[harness]
+    chosen = validate_launch_options(harness, model, effort)
+    if harness == "claude-code":
+        for name in ("model", "effort"):
+            if chosen[name]:
+                args += [f"--{name}", chosen[name]]
     if task is not None:                 # last: Claude Code takes the prompt as its final argument
         args += ["--prompt", task] if harness == "opencode" else [task]
     return args
 
 
 def launch_env(base: Mapping[str, str], harness: str, relay_mode: str,
-               relay: Optional[Path] = None) -> Dict[str, str]:
+               relay: Optional[Path] = None, model: Optional[str] = None,
+               effort: Optional[str] = None) -> Dict[str, str]:
     env = dict(base)
     harness = normalize_harness(harness)
+    # OpenCode's model/effort reach only the host-side sidecar (env_passthrough), which hands them
+    # to the OpenCode plugin (spike S7). Never inherited from the caller's environment.
+    chosen = validate_launch_options(harness, model, effort)
+    for name, var in LAUNCH_ENV.items():
+        env.pop(var, None)
+        if harness == "opencode" and chosen[name]:
+            env[var] = chosen[name]
     env["HERDR_AGENT"] = agent_label(harness)        # detection hint, read from the omac process environ
     env["OMAC_HERDR_HARNESS"] = harness              # for the herdr-bridge sidecar (env_passthrough)
     env["OMAC_HERDR_LAUNCHER"] = str(launcher_path())  # sidecar builds resume commands with it

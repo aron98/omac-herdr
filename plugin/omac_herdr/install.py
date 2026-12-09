@@ -41,7 +41,7 @@ case "$1" in
   cleanup) shift; exec python3 "$ROOT/plugin/cleanup.py" "$@" ;;
   setup) shift; exec python3 "$ROOT/plugin/setup.py" "$@" ;;
   install) shift; exec python3 "$ROOT/plugin/install_core.py" "$@" ;;
-  *) echo "usage: omac-herdr start <claude-code|opencode> | resume --last | doctor | cleanup | setup | install [--app|--agent]" >&2; exit 2 ;;
+  *) echo "usage: omac-herdr start <claude-code|opencode> [--workdir DIR] [--profile P] [--model ID] [--effort LEVEL] | resume --last | doctor | cleanup | setup | install [--app|--agent]" >&2; exit 2 ;;
 esac
 """
 

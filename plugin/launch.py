@@ -1,6 +1,6 @@
 """Launch or resume an omac-sandboxed agent in the current herdr pane (SPEC §4.1, §4.4).
 
-  python3 launch.py start  <harness> [--workdir DIR] [--profile NAME] [--dry-run]
+  python3 launch.py start  <harness> [--workdir DIR] [--profile NAME] [--model ID] [--effort LEVEL] [--dry-run]
   python3 launch.py start  <harness> --child ID      (a helper agent started by the orchestrator)
   python3 launch.py resume --harness H --session ID --workdir DIR [--agent-id ID] [--dry-run]
 
@@ -28,16 +28,30 @@ from omac_herdr.core import extend_path  # noqa: E402
 os.environ["PATH"] = extend_path()       # ~/.local/bin etc. (core.extend_path)
 
 
+class Once(argparse.Action):
+    """Store an option's value; giving the option twice is an error (not "the last one wins")."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(f"{option_string} may be given only once")
+        setattr(namespace, self.dest, values)
+
+
 def parse(argv):
-    parser = argparse.ArgumentParser(prog="omac-herdr launch")
+    # allow_abbrev=False: no prefix matching (`--mod opus` is an error, not --model).
+    parser = argparse.ArgumentParser(prog="omac-herdr launch", allow_abbrev=False)
     sub = parser.add_subparsers(dest="command", required=True)
-    start = sub.add_parser("start")
+    start = sub.add_parser("start", allow_abbrev=False)
     start.add_argument("harness", nargs="?")
     start.add_argument("--workdir")
     start.add_argument("--profile", help="orchestration profile from config.json (default: default_profile)")
+    start.add_argument("--model", metavar="ID", action=Once,
+                       help="the model, e.g. opus (Claude Code) or provider/model[#variant] (OpenCode)")
+    start.add_argument("--effort", metavar="LEVEL", action=Once,
+                       help="reasoning effort: low, medium, high, xhigh, max (OpenCode also none, minimal)")
     start.add_argument("--child", help=argparse.SUPPRESS)
     start.add_argument("--dry-run", action="store_true")
-    resume = sub.add_parser("resume")
+    resume = sub.add_parser("resume", allow_abbrev=False)
     resume.add_argument("--harness")
     resume.add_argument("--session")
     resume.add_argument("--workdir")
@@ -119,8 +133,33 @@ def last_session(workdir: Path) -> "dict | None":
     return best
 
 
+def stored_options(harness: str, record: "dict | None") -> dict:
+    """A resumed agent's recorded --model/--effort (host state), each kept only if it still
+    validates. One that doesn't (an older release accepted it, or the record was changed) is
+    dropped with a warning: that only loses the choice, failing would fail every restore.
+    Helper agents never have any (they don't inherit them)."""
+    out = {"model": None, "effort": None}
+    if not record or record.get("parent"):
+        return out
+    for name, check in (("model", core.validate_model), ("effort", core.validate_effort)):
+        value = record.get(name)
+        if value is None:
+            continue
+        try:
+            out[name] = check(harness, value)
+        except ValueError as exc:
+            print(f"omac-herdr: resuming without the stored --{name} ({exc})", file=sys.stderr)
+    try:
+        return core.validate_launch_options(harness, **out)
+    except ValueError as exc:
+        print(f"omac-herdr: resuming without the stored --effort ({exc})", file=sys.stderr)
+        return {**out, "effort": None}
+
+
 def main(argv=None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
+    if args.command == "start" and args.child and (args.model is not None or args.effort is not None):
+        return fail("refusing to start: helper agents take no --model or --effort")
     if args.command == "resume":
         if args.last:
             rec = last_session(Path(os.path.realpath(args.workdir or os.getcwd())))
@@ -164,8 +203,14 @@ def main(argv=None) -> int:
     except core.ConfigError as exc:
         return fail(str(exc))
 
-    extra = core.harness_args(harness, task=task, auto_approve=bool(limits["auto_approve"]))
+    # --model/--effort: a new agent's from the command line, a resumed agent's from its record
+    # (host state), validated again either way. Helpers never get any.
     try:
+        if args.command == "start":
+            chosen = core.validate_launch_options(harness, args.model, args.effort)
+        else:
+            chosen = stored_options(harness, resumed)
+        extra = core.harness_args(harness, task=task, auto_approve=bool(limits["auto_approve"]), **chosen)
         if args.command == "start":
             argv_ = core.omac_argv("start", harness, config["omac_args"], harness_args=extra)
         else:
@@ -175,14 +220,16 @@ def main(argv=None) -> int:
         return fail(str(exc))
 
     mode = core.effective_relay_mode(str(config["relay"]), sys.platform, frontend)
-    env = core.launch_env(os.environ, harness, mode)
+    env = core.launch_env(os.environ, harness, mode, **chosen)
     env["OMAC_HERDR_FRONTEND"] = frontend or "none"
     if frontend == frontends.CORE:
         env["OMAC_HERDR_STATE_DIR"] = str(core.core_state_dir())
     if args.dry_run:
         print(json.dumps({"argv": argv_, "cwd": str(workdir), "relay": mode, "frontend": frontend,
                           "profile": profile_name, "auto_approve": limits["auto_approve"], "child": bool(child),
-                          "env": {k: env[k] for k in ("HERDR_AGENT", "OMAC_HERDR_HARNESS", "PATH") if k in env}},
+                          "model": chosen["model"], "effort": chosen["effort"],
+                          "env": {k: env[k] for k in ("HERDR_AGENT", "OMAC_HERDR_HARNESS", "PATH",
+                                                      *core.LAUNCH_ENV.values()) if k in env}},
                          indent=2))
         return 0
     if frontend is None:
@@ -202,7 +249,8 @@ def main(argv=None) -> int:
         record = registry.update(state, resumed["id"], status="running", pid=os.getpid())
     else:
         record = registry.create_root(state, harness, str(workdir), profile_name, frontend)
-        record = registry.update(state, record["id"], pid=os.getpid())   # we exec omac: same pid
+        record = registry.update(state, record["id"], pid=os.getpid(),   # we exec omac: same pid
+                                 **{k: v for k, v in chosen.items() if v is not None})
     if record is not None:
         env["OMAC_HERDR_AGENT_ID"] = record["id"]
     os.chdir(workdir)

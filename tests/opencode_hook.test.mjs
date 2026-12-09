@@ -179,8 +179,11 @@ test("v2: no model, a bad model, or no sidecar: OpenCode's default, and setup st
 
 test("v2: a slow sidecar times out quickly and setup goes on", async () => {
   const { mod } = await load(BASE_ENV);
+  // A real request keeps the event loop alive; AbortSignal.timeout's timer doesn't (Node 22 would
+  // end the test run while we wait), so the fake request holds a timer until it is aborted.
   globalThis.fetch = launchFetch((init) => new Promise((_, reject) => {
-    init.signal.addEventListener("abort", () => reject(init.signal.reason));
+    const alive = setTimeout(() => {}, 10_000);
+    init.signal.addEventListener("abort", () => { clearTimeout(alive); reject(init.signal.reason); });
   }));
   const { ctx, agents } = v2ctx();
   const t0 = Date.now();

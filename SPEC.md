@@ -114,28 +114,69 @@ Revisit if startup latency matters.
 5. Harness args:
    - claude-code: `-- --settings <skill>/hooks/claude-settings.json`, if the skill is installed
    - opencode: the plugin is loaded via the config (see §10 Q3)
-   - the profile's `auto_approve` flags (§7), then the user's `--harness-arg` values (below)
-5a. **`--harness-arg ARG`** (repeatable, `start` only, **Claude Code only for now**): one extra argv element for
-   the harness, e.g. `omac-herdr start claude-code --harness-arg --model --harness-arg opus` (or
-   `--harness-arg=--model=opus`). Each value is one element of the argv we `exec` (S2): never split, never seen
-   by a shell. The launcher takes the values out of its own argv before parsing it, so a value may start with
-   `-`; it parses with `allow_abbrev=False`, so a prefix such as `--harness-a` is an error, not a silently
-   dropped value. Rule (an allowlist, `core.HARNESS_ARG_ALLOWLIST`): only flags that choose the model, each at
-   most once and each with one value (the next `--harness-arg`, or `--flag=value`):
-   - claude-code: `--model`, `--fallback-model` (value `[A-Za-z0-9][A-Za-z0-9._:/@#+\[\]-]{0,127}`), `--effort` (a lowercase word);
-   - opencode: none, the option is refused. OpenCode's interactive command (checked with v2.3.2) has no
-     `--model`/`-m` (only `opencode run` and `opencode mini` do); given one, it prints its usage and exits, so
-     the agent and each resume would fail. Its documented config route (`OPENCODE_CONFIG_CONTENT`) is stripped
-     by omac in the sandbox (§4.3). Revisit when OpenCode's interactive command takes a model.
-   Everything else is refused before anything starts, in particular flags that change permissions, settings,
-   hooks, tools, MCP servers, extra directories, the session or the server (Claude Code's `--permission-mode`,
-   `--dangerously-skip-permissions`, `--settings`, `--add-dir`, `--mcp-config`, `--agent`, `--resume`) and
-   bare values (Claude Code's prompt). At most 16 values. The accepted list is stored in the agent's record
-   (host state, §4.6) and re-applied, validated again, when the agent is resumed (§4.4). A stored list that
-   no longer validates is never passed: the agent resumes without it, with a warning (dropping it only loses
-   the model choice; failing would fail every restore). Helper agents (`--child`) refuse the option: their
-   argv comes only from their approved record, and they don't inherit the parent's harness args. The herdr
-   TUI actions and the Herdr app's palette and `programs.json` entries start agents without it.
+   - the profile's `auto_approve` flags (§7), then `--model`/`--effort` for Claude Code (below)
+5a. **`--model ID` and `--effort LEVEL`** (`start` only, each at most once): the model and the reasoning
+   effort, for both harnesses, e.g. `omac-herdr start claude-code --model opus --effort high` or
+   `omac-herdr start opencode --model anthropic/claude-sonnet-4-5 --effort high`. (They replace the
+   unreleased 0.5.0 draft's generic `--harness-arg`, and its per-harness allow-lists, which were removed.)
+   - **Validation** (`core.validate_model`, `core.validate_effort`, `core.validate_launch_options`): each
+     value is one string checked against a strict pattern before anything starts; anything else is refused
+     with a message naming the option. Model: `[A-Za-z0-9][A-Za-z0-9._/:@-]{0,127}`, i.e. letters, digits
+     and `. _ - / : @`, at most 128 characters, plus an optional `#variant` (`[A-Za-z0-9][A-Za-z0-9._-]{0,31}`).
+     Claude Code refuses a `#variant` (use `--effort`); OpenCode needs `provider/model`. Effort, a fixed
+     set per harness: Claude Code `low`, `medium`, `high`, `xhigh`, `max` (`claude --help`, 2.1.332);
+     OpenCode `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` (see below). The first character
+     of either value is a letter or digit, so a value can never be read as a flag, and it never reaches a
+     shell (S2). The launcher parses with `allow_abbrev=False` (`--mod opus` is an error, not `--model`),
+     and giving an option twice is an error, not "the last one wins". Model names with other characters
+     (for example Claude Code's `[1m]` suffix) are refused for now.
+   - **Claude Code**: `--model ID` and `--effort LEVEL` on its command line, after `--settings` and the
+     profile's `auto_approve` flags and before a helper's prompt (validated again in `core.harness_args`).
+     Both take exactly one value.
+   - **OpenCode** (spike S7 in the Herdr Project Dashboard repository): its interactive command (v2.3.2)
+     has no model flag (`opencode --model x` prints the usage and exits), so nothing is added to its
+     command line. The launcher puts the validated values in `OMAC_HERDR_MODEL` / `OMAC_HERDR_EFFORT`
+     (and removes any inherited ones); `omac.yaml` passes them to the host-side sidecar only
+     (`env_passthrough`; the sandbox never sees them). The sidecar validates them again and reports them on
+     `GET /launch` (`approval: none`, §4.3). The OpenCode plugin fetches that in `setup(ctx)` (1.5 s
+     timeout) and, when a model is set, calls
+     `ctx.agent.transform(t => … t.update(id, a => { a.model = {providerID, id, variant} }))` for every
+     **visible primary agent** (`mode: "primary"` and not `hidden`: build, plan, and the person's own
+     primary agents). Hidden agents (title, summary, compaction) and subagents keep their own model;
+     `mode: "all"` agents are left alone too. A primary agent that sets its own `model` in the person's or
+     the project's config is overridden, as intended. Every error (no sidecar, an older sidecar without
+     `/launch`, a timeout, a bad value, an agent API that changed) is caught, and OpenCode keeps its own
+     default model. Needs OpenCode's v2 plugin API (`setup(ctx)`); OpenCode v1 ignores the options.
+   - **OpenCode effort** = the model's **variant**. OpenCode's model references are
+     `provider/model#variant`, and a model's variants are its request presets, named after the reasoning
+     effort (seen with v2.3.2: `none`, `low`, `medium`, `high`, `xhigh`, `max`, depending on the model).
+     So `--effort high` sets `variant: "high"`; `--model p/m#high` does the same and can name any variant
+     the model defines. Giving both is refused, and `--effort` without `--model` is refused (a variant
+     belongs to a model). A level the chosen model has no variant for is ignored by OpenCode: it falls
+     back to the model's default variant, with no error (checked).
+   - **Checked with OpenCode v2.3.2** (isolated `XDG_*` folders, private server, six one-line prompts;
+     the last end-to-end run used the real plugin and sidecar inside `omac sandbox run`):
+     - OpenCode does **not** await an async `setup()` before it serves agents: during a slow setup,
+       `/api/agent` returns them without the model, and the transform applies when `setup` resolves. The TUI
+       picks the change up live, so a task **typed in after start** (as herdr and the Herdr Project Dashboard
+       send it) uses the model, also when setup took 3 s. A prompt passed with `--prompt` at start, before
+       setup finished, used the default model (only helper agents start with `--prompt`, and they take no
+       model). That is why the fetch comes first in `setup` and the timeout is short. Limitation: a task
+       typed within the first moments, before the plugin has its answer, can still use the default model.
+     - `t.list()` returns all agents: build and plan, the subagents (general, explore) and the hidden
+       primary agents (compaction, title, summary); hence the `hidden` filter. Switching agents with
+       Shift+Tab keeps the model and its variant (the footer showed `Plan · <model> · high`).
+     - Subagents keep their own model: an `explore` subagent configured with another model ran on it,
+       with its default variant, while the root session used the chosen model and variant `high`.
+     - The real `omac start` (with approval prompts) was not run; the plugin, the sidecar and omac's
+       kernel sandbox were run together with `omac sandbox run`, as in the spike. With the sidecar
+       unreachable, the TUI kept the config's default model.
+   - **Resume**: the values are stored in the agent's record (host state, §4.6) and applied again, validated
+     again, when the agent is resumed (§4.4). A stored value that no longer passes is dropped with a warning
+     (an OpenCode effort goes with its model); the agent resumes without it and never fails in a loop.
+     Helper agents (`--child`) refuse both options and don't inherit them: their argv comes only from their
+     approved record. The herdr TUI actions and the Herdr app's palette and `programs.json` entries start
+     agents without them.
 6. If `omac start` refuses (unregistered or changed skill, missing config), the pane shows omac's
    own message. The launcher adds a one-line hint pointing at `omac-herdr: doctor`.
    Nothing is auto-registered.
@@ -177,7 +218,8 @@ Rules:
 ### 4.3 State and session reporting (G4)
 
 The herdr-bridge sidecar (one per `omac start`, so one per pane) gets via `env_passthrough`:
-`HERDR_SOCKET_PATH`, `HERDR_PANE_ID`, `OMAC_HERDR_HARNESS`. Without `HERDR_SOCKET_PATH` (omac
+`HERDR_SOCKET_PATH`, `HERDR_PANE_ID`, `OMAC_HERDR_HARNESS` (and the others in `omac.yaml`, including
+`OMAC_HERDR_MODEL`/`OMAC_HERDR_EFFORT`, §4.1 step 5a). Without `HERDR_SOCKET_PATH` (omac
 started outside herdr) every route is a no-op `204`.
 
 Routes (bare paths; mount `herdr-bridge`; all `approval: none` because they only affect the
@@ -186,6 +228,7 @@ agent's own pane):
 | Route | Body | Validation | herdr call |
 |---|---|---|---|
 | `GET /status` | – | – | health |
+| `GET /launch` | – | OpenCode only: `OMAC_HERDR_MODEL`/`OMAC_HERDR_EFFORT` validated again (§4.1 step 5a); an invalid value is reported as `null` | none; answers `{"model", "effort"}` for the OpenCode plugin |
 | `POST /session` → `202` | `{"session_id": str, "harness"?: str}` (Claude's hook JSON is accepted as is) | harness = `OMAC_HERDR_HARNESS` if set, otherwise the body value ∈ allowed set; id: claude `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, opencode `^ses_[A-Za-z0-9]{1,64}$` | `pane.report_agent_session {pane_id: $HERDR_PANE_ID, source: "custom:omac-herdr", agent: <label>, agent_session_id, resume_argv}` |
 | `POST /state` | `{"state": "working"\|"idle"}` | enum only (`blocked` is reserved for the relay) | `pane.report_agent` (see §10 Q4 on authority) |
 
@@ -208,8 +251,10 @@ Hooks:
 - **OpenCode**: OpenCode has no flag for extra config, and omac strips `OPENCODE_CONFIG*` in the
   sandbox, so `hooks/opencode-herdr-bridge.js` is installed into `~/.config/opencode/plugins/` by the
   `install-skill` action (omac installs its own OpenCode plugin there too). It reports root sessions
-  (no `parentID`) on `session.created`/`session.updated`/`chat.message`. That folder is
-  agent-writable, so the hook is untrusted (S7). Tested by unit tests only: the e2e container has no
+  (no `parentID`) on `session.created`/`session.updated`/`chat.message`, and applies the model chosen
+  with `--model`/`--effort` (§4.1 step 5a). That folder is
+  agent-writable, so the hook is untrusted (S7): a changed hook can ignore or change the model, which the
+  agent can do anyway in the TUI; the model is not a security property (see issue #9 for the folder itself). Tested by unit tests only: the e2e container has no
   OpenCode.
 - herdr's own official integrations, if the user installed them, no-op inside the sandbox (env
   stripped, verified). We don't uninstall them, but `doctor` mentions them.
@@ -218,8 +263,9 @@ Hooks:
 
 - herdr prefers a reported `resume_argv` over its built-in `claude --resume` (verified). On
   restore it types the command into the pane's shell. `launch.py resume` re-applies the same env
-  as §4.1 and `exec`s `omac continue <harness> -s <id>` in `--workdir`, with the `--harness-arg` values
-  stored in the agent's record (§4.1 step 5a) when `--agent-id` names one (dropped, with a warning, if they no longer validate). `resume` itself takes no `--harness-arg`.
+  as §4.1 and `exec`s `omac continue <harness> -s <id>` in `--workdir`, with the `--model`/`--effort`
+  stored in the agent's record (§4.1 step 5a) when `--agent-id` names one (each dropped, with a warning, if it
+  no longer validates). `resume` itself takes neither option.
 - No report means no resume: the pane comes back as a shell. We never report a bare harness command.
 - `doctor` warns if `[session] resume_agents_on_restore` is on **and** herdr's official
   `herdr:claude`/`herdr:opencode` integrations are installed, because an unsandboxed claude pane
@@ -394,7 +440,7 @@ plugin/omac_herdr/frontends/  (planned, §12) TUI and Core adapters for relay/si
 
 | Level | What | Where |
 |---|---|---|
-| Unit | zenity/osascript argv parsing, label round-trip, session-ID validation, resume argv rules, harness mapping, `--harness-arg` parsing and refusals (start, resume, `--child`), S3 path check | `python3 -m unittest`, local |
+| Unit | zenity/osascript argv parsing, label round-trip, session-ID validation, resume argv rules, harness mapping, `--model`/`--effort` patterns and refusals (start, resume, `--child`), Claude Code argv, OpenCode env and `GET /launch`, the OpenCode plugin's model transform and fallbacks (`node --test`), S3 path check | `python3 -m unittest`, local |
 | Security | S1: the sandbox can't connect to the herdr socket or read `~/.config/herdr`. S3: relay/plugin dirs aren't writable from the sandbox. S4: the sidecar rejects foreign pane/source/argv fields. S6: a relay error means deny. | `e2e/` + local macOS probes |
 | E2E Linux over SSH | local `herdr --remote` client → Linux container. Cases: network prompt allow/deny, late attach, timeout (stale popup closed), queued prompts, skill-route approval, session report → restart server → `omac continue` typed, detection under bwrap | `e2e/` |
 | E2E macOS local | observe mode flags blocked and the native dialog still answers; detection under sandbox-exec | manual checklist |
@@ -445,7 +491,8 @@ plugin/omac_herdr/frontends/  (planned, §12) TUI and Core adapters for relay/si
     the e2e suite in CI; the skill renamed to `omac-herdr` (ACE's category prefix; mount unchanged); the ACE
     package (`tools/ace/sync.sh` → `ace-packages/skills/omac/omac-herdr`, install scripts that fetch the
     pinned release); profiles with `auto_approve`.
-    0.5.0: `start --harness-arg` (§4.1 step 5a; Claude Code only for now), for the Herdr Project Dashboard's per-run model.
+    0.5.0 (unreleased): `start --model ID --effort LEVEL` (§4.1 step 5a) for Claude Code (flags) and OpenCode
+    (sidecar + plugin, spike S7), for the Herdr Project Dashboard's per-run model.
 5. **Later:** herdr TUI on native Windows, Herdr mod gallery listing, config UI.
 
 ## 12. Herdr app + Herdr Core front end (design)

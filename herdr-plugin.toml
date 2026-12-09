@@ -1,6 +1,5 @@
 id = "omac-herdr"
 name = "omac for herdr"
-# 0.5.0 (unreleased): `omac-herdr start <harness> --model ID --effort LEVEL` (SPEC §4.1 step 5a).
 version = "0.5.0"
 description = "Run omac-sandboxed Claude Code / OpenCode agents in herdr: sandbox decisions in herdr (also over SSH), sandboxed resume, sandboxed helper agents."
 min_herdr_version = "0.9.5"

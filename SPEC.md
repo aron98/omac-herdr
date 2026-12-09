@@ -491,7 +491,7 @@ plugin/omac_herdr/frontends/  (planned, §12) TUI and Core adapters for relay/si
     the e2e suite in CI; the skill renamed to `omac-herdr` (ACE's category prefix; mount unchanged); the ACE
     package (`tools/ace/sync.sh` → `ace-packages/skills/omac/omac-herdr`, install scripts that fetch the
     pinned release); profiles with `auto_approve`.
-    0.5.0 (unreleased): `start --model ID --effort LEVEL` (§4.1 step 5a) for Claude Code (flags) and OpenCode
+    0.5.0: `start --model ID --effort LEVEL` (§4.1 step 5a) for Claude Code (flags) and OpenCode
     (sidecar + plugin, spike S7), for the Herdr Project Dashboard's per-run model.
 5. **Later:** herdr TUI on native Windows, Herdr mod gallery listing, config UI.
 

@@ -280,6 +280,23 @@ class OrchestrateTests(unittest.TestCase):
         self.background.assert_called_once()
         self.assertEqual(self.background.call_args[0][1], body["id"])
 
+    def test_spawn_inherits_the_sandbox_profile(self):
+        registry.update(self.state, self.parent["id"], sandbox_profile="strict")
+        _, body = self.call("POST", "/agents", {"branch": "b", "task": "do t", "sandbox_profile": "wide",
+                                                "profile": "wide"})
+        self.assertEqual(registry.load(self.state, body["id"])["sandbox_profile"], "strict")
+        ctx = orchestrate.Context(self.env)
+        self.assertIn("omac profile strict", orchestrate.confirmation_text(ctx, ctx.child(body["id"])))
+
+    def test_spawn_cannot_choose_a_sandbox_profile(self):
+        _, body = self.call("POST", "/agents", {"branch": "b", "task": "do t", "sandbox_profile": "wide"})
+        self.assertNotIn("sandbox_profile", registry.load(self.state, body["id"]))
+        for bad in ("../wide", "", None):
+            registry.update(self.state, self.parent["id"], sandbox_profile=bad)
+            status, body = self.call("POST", "/agents", {"branch": "c", "task": "do t"})
+            self.assertEqual(status, 409, body)
+            self.assertIn("sandbox profile", body["error"])
+
     def test_spawn_validation(self):
         for body, code in (({"branch": "-x", "task": "do t"}, 400), ({"branch": "ok", "task": "-p x"}, 400),
                            ({"branch": "ok", "task": "update"}, 400),
@@ -404,6 +421,18 @@ class StopTests(OrchestrateTests):
             self.assertEqual(status, 202, body)
             rm.assert_not_called()                       # only after the user allows it
         self.assertEqual(self.background.call_args[0][1:], (child, "run-remove"))
+
+    def test_status_runs_in_the_helpers_sandbox(self):
+        child, worktree = self.running_child()
+        registry.update(self.state, child, sandbox_profile="strict")
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(gitwt.subprocess, "run", return_value=done) as run, \
+                mock.patch.object(gitwt, "remove_worktree"):
+            self.stop(child, remove_worktree=True)
+            self.assertEqual(run.call_args[0][0][:6], ["omac", "sandbox", "run", "--profile", "strict", "--"])
+            run.reset_mock()
+            self.assertEqual(gitwt.sandboxed_status(str(worktree), sandbox_profile="../x"), (False, []))
+            run.assert_not_called()
 
     def test_status_check_failure_removes_nothing(self):
         child, _ = self.running_child()

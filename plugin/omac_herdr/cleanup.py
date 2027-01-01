@@ -131,7 +131,8 @@ def plan(now: Optional[float] = None, check_worktrees: bool = True) -> List[Item
                                       f"helper {record['id']} (branch {record.get('branch')})",
                                       {"state": str(state), "id": record["id"]}))
                     continue
-                ok, changes = gitwt.sandboxed_status(str(record["worktree"]))
+                ok, changes = gitwt.sandboxed_status(str(record["worktree"]),
+                                                   sandbox_profile=record.get("sandbox_profile"))
                 if not ok:
                     continue                          # can't tell: leave it
                 items.append(Item("worktree", "ask" if changes else "remove", str(record["worktree"]),

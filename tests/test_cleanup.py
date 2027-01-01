@@ -72,6 +72,13 @@ class CleanupTests(unittest.TestCase):
         self.helper(updated=time.time())                        # its worktree must not be touched
         self.assertEqual(self.kinds(self.plan()), [])
 
+    def test_worktree_checked_in_the_helpers_sandbox(self):
+        helper = self.helper(status="stopped", pid=222, sandbox_profile="strict")
+        with mock.patch.object(cleanup, "process_alive", return_value=False), \
+                mock.patch.object(gitwt, "sandboxed_status", return_value=(True, [])) as status:
+            cleanup.plan()
+        status.assert_called_once_with(helper["worktree"], sandbox_profile="strict")
+
     def test_helper_worktrees(self):
         running = self.helper(pid=111)
         clean = self.helper(pid=222, status="stopped")
@@ -79,7 +86,7 @@ class CleanupTests(unittest.TestCase):
         pending = self.helper(status="awaiting-approval")
         with mock.patch.object(cleanup, "process_alive", side_effect=lambda pid: pid == 111), \
                 mock.patch.object(gitwt, "sandboxed_status",
-                                  side_effect=lambda wt: (True, [" M x"] if wt == dirty["worktree"] else [])):
+                                  side_effect=lambda wt, **_: (True, [" M x"] if wt == dirty["worktree"] else [])):
             items = cleanup.plan()
         by_target = {i.target: i.action for i in items if i.kind == "worktree"}
         self.assertEqual(by_target, {clean["worktree"]: "remove", dirty["worktree"]: "ask"})
@@ -125,7 +132,7 @@ class CleanupTests(unittest.TestCase):
         old = self.record(pid=444)
         with mock.patch.object(cleanup, "process_alive", return_value=False), \
                 mock.patch.object(gitwt, "sandboxed_status",
-                                  side_effect=lambda wt: (True, [" M x"] if wt == dirty["worktree"] else [])):
+                                  side_effect=lambda wt, **_: (True, [" M x"] if wt == dirty["worktree"] else [])):
             items = cleanup.plan()
         asked = []
         with mock.patch.object(gitwt, "remove_worktree") as rm, mock.patch.object(gitwt, "git"):

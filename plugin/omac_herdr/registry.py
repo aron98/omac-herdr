@@ -114,7 +114,10 @@ def live_children(state: Path, parent_id: str) -> List[dict]:
 
 def create_child(state: Path, parent: dict, limits: Dict[str, object], **fields) -> "tuple[Optional[dict], str]":
     """Record a pending child if the parent's profile allows it. Returns (record, "") or
-    (None, reason). The check and the write happen under one lock."""
+    (None, reason). The check and the write happen under one lock. The child always gets the
+    parent's omac sandbox profile, if it has one (G0: never a wider sandbox than the parent's)."""
+    if "sandbox_profile" in parent:
+        fields["sandbox_profile"] = parent["sandbox_profile"]
     with locked(state):
         if int(parent.get("depth", 0)) >= int(limits["max_depth"]):   # type: ignore[arg-type]
             return None, ("this agent may not start helper agents (profile "

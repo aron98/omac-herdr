@@ -16,6 +16,8 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional
 
+from . import core
+
 SAFE_CONFIG = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
                "-c", "core.untrackedCache=false", "-c", "advice.detachedHead=false"]
 
@@ -79,16 +81,17 @@ def add_worktree(repo: str, path: str, branch: str, base: str) -> None:
 CHECKOUT_ARGV = ["git", "reset", "--quiet", "--hard"]
 
 
-def sandboxed_status(worktree: str, timeout: float = 60) -> "tuple[bool, List[str]]":
+def sandboxed_status(worktree: str, timeout: float = 60,
+                     sandbox_profile: Optional[str] = None) -> "tuple[bool, List[str]]":
     """`git status` of a helper's worktree, run INSIDE the sandbox: status runs the repo's clean
     filters (filter.*.clean, from config a sandboxed agent may have written) on changed files.
-    Returns (ok, porcelain lines)."""
+    `sandbox_profile`: the helper's (an invalid one is not ok). Returns (ok, porcelain lines)."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "HC_", "GIT_"))}
     try:
-        out = subprocess.run(["omac", "sandbox", "run", "--", "git", "status", "--porcelain",
-                              "--untracked-files=all"], cwd=worktree, env=env, capture_output=True,
+        argv = core.sandbox_run_argv(["git", "status", "--porcelain", "--untracked-files=all"], sandbox_profile)
+        out = subprocess.run(argv, cwd=worktree, env=env, capture_output=True,
                              text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return False, []
     return out.returncode == 0, [line for line in out.stdout.splitlines() if line.strip()]
 

@@ -173,6 +173,15 @@ Optional, in `config.json` inside the plugin's config dir (`herdr plugin config-
   goes wrong, OpenCode keeps its default model. A resumed agent keeps the values it was started with (or
   drops one, with a warning, that no longer passes the check); helper agents don't take or inherit them.
   Details and limits: [SPEC §4.1](SPEC.md#41-launch-g1), step 5a.
+- `--sandbox-profile NAME` (on `start`, at most once): start omac with the sandbox profile `NAME`, i.e. the
+  grants file `sandbox-profiles/NAME.json` in omac's config folder (usually `~/.config/omac`), e.g.
+  `omac-herdr start claude-code --sandbox-profile strict`. It needs an omac whose `omac start --help` lists
+  `-profile`. This is not the `--profile` above (limits for helper agents). The name uses letters, digits and
+  `. _ -`, without `.json`. If the name isn't valid or omac doesn't know the option, nothing starts: an agent
+  never runs in another sandbox than the one you chose. A resumed agent keeps its profile, and is not resumed
+  if that isn't possible or if its record is gone; its helper agents get the same profile and can't choose one.
+  The plugin actions and palette entries start agents without it, and the doctor checks only omac's default
+  profile. Details: [SPEC §4.1](SPEC.md#41-launch-g1), step 5b.
 
 ```json
 {

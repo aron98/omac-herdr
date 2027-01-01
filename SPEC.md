@@ -177,6 +177,34 @@ Revisit if startup latency matters.
      Helper agents (`--child`) refuse both options and don't inherit them: their argv comes only from their
      approved record. The herdr TUI actions and the Herdr app's palette and `programs.json` entries start
      agents without them.
+5b. **`--sandbox-profile NAME`** (`start` only, at most once): omac's sandbox profile for this agent, i.e. the
+   grants file `<omac config dir>/sandbox-profiles/NAME.json`, passed on as `omac start <harness> --profile NAME`.
+   Two other options have similar names: our own `--profile` picks an orchestration profile (§4.6, §7), and omac's
+   `--sandbox` picks a launcher entry (never passed by us). The name decides how strong the sandbox is, so unlike
+   `--model` it is **never dropped**: if it can't be applied, nothing starts (G0).
+   - **Validation** (`core.validate_sandbox_profile`): a plain file name, `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`, not
+     ending in `.json` or `.pages` (in any case; `NAME.pages.json` holds omac's learned decisions). So it is never
+     a path or a flag, and it never reaches a shell (S2). omac itself refuses a file that doesn't exist, and the
+     option together with a launcher entry that isn't omac's own sandbox.
+   - **omac without the option:** the launcher runs `omac start --help` (`omac continue --help` on resume) and looks
+     for omac's `-profile` option with a value, as Go's flag package prints it. If it isn't listed, or omac doesn't
+     answer, the launcher refuses and names the omac option it needs. omac is only asked when a profile is set.
+   - **Resume** (§4.4): the name is stored in the agent's record (host state, not reachable from the sandbox) and a
+     resumed agent gets it again: `omac continue <harness> --profile NAME -s <id>`. The launcher **refuses to
+     resume** when the stored name is invalid; when omac lacks the option; when `--agent-id` names a record that is
+     missing or unreadable (the profile is then unknown; this also holds for agents that had none); and, without an
+     `--agent-id`, when a recorded agent of the same harness in the same folder had a sandbox profile. A record
+     without the field (from before this option, or started without it) resumes as before, with omac's default.
+     `resume --last` outside Herdr Core finds the record in Herdr Core's state dir and copies it.
+   - **Helper agents** get the profile of the agent that started them (§4.6) and can't choose one.
+   - **`--dry-run`** shows it in `argv` and as `sandbox_profile`; `start --help` lists the option, so callers can
+     detect it.
+   - **Not taken by** the herdr TUI actions, the Herdr app's palette and `programs.json` entries (they start agents
+     without it, also on remote machines; `omac-herdr start … --sandbox-profile NAME` works in a terminal there, with
+     a profile on that machine), `setup`, and `doctor`: its sandbox probes check omac's **default** profile only.
+     A profile is the user's own grants file: one that grants our state dir, the plugin or herdr's sockets breaks
+     S1/S3 and the protection of the records. The countdown of network decisions (§12.4a) also reads the default
+     profile's timeout; omac's own timer decides.
 6. If `omac start` refuses (unregistered or changed skill, missing config), the pane shows omac's
    own message. The launcher adds a one-line hint pointing at `omac-herdr: doctor`.
    Nothing is auto-registered.
@@ -265,7 +293,8 @@ Hooks:
   restore it types the command into the pane's shell. `launch.py resume` re-applies the same env
   as §4.1 and `exec`s `omac continue <harness> -s <id>` in `--workdir`, with the `--model`/`--effort`
   stored in the agent's record (§4.1 step 5a) when `--agent-id` names one (each dropped, with a warning, if it
-  no longer validates). `resume` itself takes neither option.
+  no longer validates) and its `--sandbox-profile` (§4.1 step 5b; **refuses** to resume if that can't be applied or
+  the record is gone). `resume` itself takes none of these options.
 - No report means no resume: the pane comes back as a shell. We never report a bare harness command.
 - `doctor` warns if `[session] resume_agents_on_restore` is on **and** herdr's official
   `herdr:claude`/`herdr:opencode` integrations are installed, because an unsandboxed claude pane
@@ -300,6 +329,13 @@ and keeps its depth.
 **Profiles** (config `profiles`, chosen per start with `--profile`, inherited by children) set `max_children`
 (live children per parent, default 3), `max_depth` (default 1: children can't spawn) and `harnesses`. Depth
 and profile come from the record, never from the request.
+
+**Sandbox profile.** A helper never gets a wider sandbox than the agent that started it (G0): a child's record
+always copies the parent's omac sandbox profile (`start --sandbox-profile`, §4.1 step 5b), whatever the request
+says, and the confirmation shows it. Our own sandboxed commands in the child's worktree (the checkout, `git status`)
+run in that profile too, because git filters are code the parent can write. If the parent's recorded name is
+invalid, the spawn is refused (`409`); if omac can't apply it, the child is not started and becomes `failed`.
+Requests can't name a profile.
 
 **Routes** (herdr-bridge sidecar). The sidecar only forwards validated fields to `plugin/orchestrate.py`
 (trusted, outside the sandbox, S3), which does all the work. omac's facade answers within 30 s, so nothing
@@ -440,7 +476,7 @@ plugin/omac_herdr/frontends/  (planned, §12) TUI and Core adapters for relay/si
 
 | Level | What | Where |
 |---|---|---|
-| Unit | zenity/osascript argv parsing, label round-trip, session-ID validation, resume argv rules, harness mapping, `--model`/`--effort` patterns and refusals (start, resume, `--child`), Claude Code argv, OpenCode env and `GET /launch`, the OpenCode plugin's model transform and fallbacks (`node --test`), S3 path check | `python3 -m unittest`, local |
+| Unit | zenity/osascript argv parsing, label round-trip, session-ID validation, resume argv rules, harness mapping, `--model`/`--effort` patterns and refusals (start, resume, `--child`), `--sandbox-profile` (names, omac's `--help`, resume, lost records, helpers), Claude Code argv, OpenCode env and `GET /launch`, the OpenCode plugin's model transform and fallbacks (`node --test`), S3 path check | `python3 -m unittest`, local |
 | Security | S1: the sandbox can't connect to the herdr socket or read `~/.config/herdr`. S3: relay/plugin dirs aren't writable from the sandbox. S4: the sidecar rejects foreign pane/source/argv fields. S6: a relay error means deny. | `e2e/` + local macOS probes |
 | E2E Linux over SSH | local `herdr --remote` client → Linux container. Cases: network prompt allow/deny, late attach, timeout (stale popup closed), queued prompts, skill-route approval, session report → restart server → `omac continue` typed, detection under bwrap | `e2e/` |
 | E2E macOS local | observe mode flags blocked and the native dialog still answers; detection under sandbox-exec | manual checklist |
@@ -493,6 +529,7 @@ plugin/omac_herdr/frontends/  (planned, §12) TUI and Core adapters for relay/si
     pinned release); profiles with `auto_approve`.
     0.5.0: `start --model ID --effort LEVEL` (§4.1 step 5a) for Claude Code (flags) and OpenCode
     (sidecar + plugin, spike S7), for the Herdr Project Dashboard's per-run model.
+    Next release: `start --sandbox-profile NAME` (§4.1 step 5b), kept on resume and for helpers.
 5. **Later:** herdr TUI on native Windows, Herdr mod gallery listing, config UI.
 
 ## 12. Herdr app + Herdr Core front end (design)

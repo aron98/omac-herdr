@@ -265,6 +265,11 @@ def spawn(ctx: Context, body: dict) -> Result:
         raise Refused(400, str(exc))
     if harness not in limits["harnesses"]:      # type: ignore[operator]
         raise Refused(403, f"harness {harness} is not allowed in profile {ctx.me.get('profile')!r}")
+    if "sandbox_profile" in ctx.me:             # inherited in registry.create_child, never chosen here
+        try:
+            core.validate_sandbox_profile(ctx.me["sandbox_profile"])
+        except ValueError as exc:
+            raise Refused(409, f"this agent's recorded sandbox profile is not valid: {exc}")
     branch = body.get("branch")
     if not core.valid_branch(branch):
         raise Refused(400, "branch: letters, digits and . _ / - (max 64, no '..', no leading '-')")
@@ -313,6 +318,8 @@ def confirmation_text(ctx: Context, record: dict) -> str:
         f"Harness:  {record['harness']} (sandboxed by omac)",
         f"Branch:   {record['branch']} (new, from {str(record['base'])[:12]})",
         f"Folder:   {record['worktree']}",
+        *([f"Sandbox:  omac profile {record['sandbox_profile']} (the same as the agent's)"]
+          if record.get("sandbox_profile") else []),
         "",
         "Task:",
         *record["task"].splitlines(),
@@ -379,7 +386,7 @@ def stop(ctx: Context, child_id: str, body: dict) -> Result:
         return 200, {**summary(ctx.child(child_id)), "stopped": True}
     if not core.is_within(Path(worktree), core.worktrees_root()):
         raise Refused(409, "not a helper worktree")
-    ok, changes = gitwt.sandboxed_status(worktree)
+    ok, changes = gitwt.sandboxed_status(worktree, sandbox_profile=record.get("sandbox_profile"))
     if not ok:
         raise Refused(502, "could not check the worktree for uncommitted changes")
     if changes and not discard:

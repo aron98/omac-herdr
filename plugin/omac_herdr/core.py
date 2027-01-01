@@ -68,6 +68,10 @@ EFFORT_LEVELS = {
     # level the chosen model has no variant for falls back to its default variant (checked, v2.3.2).
     "opencode": ("none", "minimal", "low", "medium", "high", "xhigh", "max"),
 }
+# `start --sandbox-profile NAME` (SPEC §4.1 step 5b): omac's grants file
+# <omac config dir>/sandbox-profiles/NAME.json, given to omac as `--profile NAME`. A plain file
+# name, never a path or a flag. Not ours: `--profile` here is an orchestration profile.
+SANDBOX_PROFILE_RE = r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
 LAUNCH_ENV = {"model": "OMAC_HERDR_MODEL", "effort": "OMAC_HERDR_EFFORT"}
 # herdr's rules for a reported resume_argv (src/agent_resume.rs).
 RESUME_MAX_ELEMENTS = 64
@@ -390,6 +394,27 @@ def validate_launch_options(harness: str, model: object = None, effort: object =
     return out
 
 
+def validate_sandbox_profile(value: object) -> str:
+    """`start --sandbox-profile`: a plain file name without its .json. Names ending in .json
+    (omac reads those as paths) or .pages (omac's learned decisions, NAME.pages.json) are
+    refused, in any case, because file systems may ignore case. Raises ValueError (S2)."""
+    if not isinstance(value, str) or not re.fullmatch(SANDBOX_PROFILE_RE, value):
+        raise ValueError(f"--sandbox-profile {value!r}: use the name of a file in omac's sandbox-profiles "
+                         "folder, without .json: letters, digits and . _ - (starting with a letter or "
+                         "digit, at most 128)")
+    if value.lower().endswith((".json", ".pages")):
+        raise ValueError(f"--sandbox-profile {value!r}: give the name without .json or .pages")
+    return value
+
+
+def help_has_profile_option(text: str) -> bool:
+    """True if `omac start|continue --help` lists omac's own `--profile NAME`. Go's flag package
+    prints "  -profile string" (or the name quoted in the option's description) on a line of its
+    own. Other options (`-sandbox string`), the indented descriptions, the usage line and a
+    `-profile` switch without a value don't count."""
+    return re.search(r"^ {2}--?profile \S.*$", text, re.MULTILINE) is not None
+
+
 def effective_relay_mode(mode: str, platform: str = sys.platform, frontend: Optional[str] = None) -> str:
     """auto = relay on every platform and front end: decisions appear in herdr / the Herdr
     app. On macOS that needs omac's AppleScript to parse; anything unexpected falls back to
@@ -400,14 +425,24 @@ def effective_relay_mode(mode: str, platform: str = sys.platform, frontend: Opti
 
 
 # ---------------------------------------------------------------- launch
+def sandbox_run_argv(command: List[str], sandbox_profile: Optional[str] = None) -> List[str]:
+    """argv that runs one of our own commands for an agent (git in a helper's worktree) in the
+    same sandbox as that agent: what it runs can be code the agent wrote (git filters)."""
+    chosen = [] if sandbox_profile is None else ["--profile", validate_sandbox_profile(sandbox_profile)]
+    return ["omac", "sandbox", "run", *chosen, "--", *command]
+
+
 def omac_argv(command: str, harness: str, omac_args: List[str], session_id: Optional[str] = None,
-              harness_args: Optional[List[str]] = None) -> List[str]:
+              harness_args: Optional[List[str]] = None, sandbox_profile: Optional[str] = None) -> List[str]:
     """argv for `omac start|continue`. Always names the harness: omac defaults to
-    opencode, so `omac continue -s <claude-id>` would resume the wrong harness."""
+    opencode, so `omac continue -s <claude-id>` would resume the wrong harness.
+    `sandbox_profile` (`start --sandbox-profile`) is validated again here."""
     if command not in ("start", "continue"):
         raise ValueError(command)
     harness = normalize_harness(harness)
     argv = ["omac", command, harness, *validate_omac_args(omac_args)]
+    if sandbox_profile is not None:
+        argv += ["--profile", validate_sandbox_profile(sandbox_profile)]
     if session_id is not None:
         if command != "continue" or not valid_session_id(harness, session_id):
             raise ValueError(f"invalid {harness} session id: {session_id!r}")
